@@ -1,0 +1,1055 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Luxury Parody TVC Studio v2.0.0 — Voiceover Brief Generator & Frame-Accurate 25fps Timeline Sync CLI.
+Pure Python 3 standard library only (calls /opt/homebrew/bin/ffmpeg & /opt/homebrew/bin/ffprobe via subprocess).
+
+Subcommands:
+  prepare-brief  Generate redub_kit/cues_manifest.json & redub_kit/00_GEMINI_APP_VO_BRIEF.md
+  sync-timeline  Normalize/trim VO WAVs, build v2.0 timeline_25fps.json & 0ms-overlap dual-track SRTs
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import re
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+ENGINE_DIR = Path(__file__).resolve().parent
+if str(ENGINE_DIR.parent) not in sys.path:
+    sys.path.insert(0, str(ENGINE_DIR.parent))
+
+from engine import (  # noqa: E402
+    ARCHETYPE_METADATA,
+    FFMPEG_BIN,
+    FFPROBE_BIN,
+    FPS,
+    VERSION,
+    match_polyphones,
+    resolve_duration_bounds,
+    resolve_transition_style,
+)
+
+AUDIO_EXTS = (".wav", ".mp3", ".m4a", ".aiff", ".aac", ".flac", ".ogg")
+
+
+def _resolve_spec_path(spec_arg: str, project_dir: Path) -> Path:
+    p = Path(spec_arg)
+    if p.is_file():
+        return p.resolve()
+    p2 = project_dir / spec_arg
+    if p2.is_file():
+        return p2.resolve()
+    raise FileNotFoundError(f"Spec file not found: {spec_arg} (also checked {p2})")
+
+
+def detect_luxury_lang(text: str, explicit_lang: Optional[str] = None) -> str:
+    if explicit_lang and str(explicit_lang).strip():
+        return str(explicit_lang).strip()
+    if re.search(r"[\u4e00-\u9fff]", text):
+        return "zh-CN"
+    if re.search(r"[A-Za-zÀ-ÿ]{4,}", text):
+        return "en-US"
+    return "zh-CN"
+
+
+def probe_audio_info(path: Path) -> Dict[str, Any]:
+    out = subprocess.check_output(
+        [
+            FFPROBE_BIN,
+            "-v",
+            "error",
+            "-show_format",
+            "-show_streams",
+            "-of",
+            "json",
+            str(path),
+        ],
+        stdin=subprocess.DEVNULL,
+        text=True,
+    )
+    data = json.loads(out)
+    astream = next((s for s in data.get("streams", []) if s.get("codec_type") == "audio"), {})
+    fmt = data.get("format", {})
+    dur = float(fmt.get("duration") or astream.get("duration") or 0.0)
+    return {
+        "duration": dur,
+        "codec_name": str(astream.get("codec_name") or ""),
+        "sample_rate": int(astream.get("sample_rate") or 0),
+        "channels": int(astream.get("channels") or 0),
+    }
+
+
+def probe_duration(path: Path) -> float:
+    out = subprocess.check_output(
+        [
+            FFPROBE_BIN,
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "default=noprint_wrappers=1:nokey=1",
+            str(path),
+        ],
+        stdin=subprocess.DEVNULL,
+        text=True,
+    ).strip()
+    try:
+        return float(out)
+    except ValueError:
+        return 0.0
+
+
+def normalize_and_trim_wav(src_audio: Path, dst_wav: Path) -> float:
+    """Trim leading/trailing silence and convert to 48kHz 2ch pcm_s16le atomically."""
+    dst_wav.parent.mkdir(parents=True, exist_ok=True)
+    tmp_wav = dst_wav.with_suffix(".tmp.wav")
+    subprocess.run(
+        [
+            FFMPEG_BIN,
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-i",
+            str(src_audio),
+            "-af",
+            "silenceremove=start_periods=1:start_duration=0.02:start_threshold=-45dB,"
+            "areverse,"
+            "silenceremove=start_periods=1:start_duration=0.04:start_threshold=-45dB,"
+            "areverse",
+            "-ar",
+            "48000",
+            "-ac",
+            "2",
+            "-c:a",
+            "pcm_s16le",
+            str(tmp_wav),
+        ],
+        stdin=subprocess.DEVNULL,
+        check=True,
+    )
+    dur = probe_duration(tmp_wav)
+    if dur < 0.25:
+        subprocess.run(
+            [
+                FFMPEG_BIN,
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-i",
+                str(src_audio),
+                "-ar",
+                "48000",
+                "-ac",
+                "2",
+                "-c:a",
+                "pcm_s16le",
+                str(tmp_wav),
+            ],
+            stdin=subprocess.DEVNULL,
+            check=True,
+        )
+        dur = probe_duration(tmp_wav)
+    tmp_wav.replace(dst_wav)
+    return dur
+
+
+def apply_atempo_inplace(wav_path: Path, factor: float) -> float:
+    """Apply conservative FFmpeg atempo (clamped [0.95, 1.15]) atomically and return new duration."""
+    f = max(0.95, min(1.15, float(factor)))
+    tmp_wav = wav_path.with_suffix(".atempo.tmp.wav")
+    subprocess.run(
+        [
+            FFMPEG_BIN,
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-i",
+            str(wav_path),
+            "-af",
+            f"atempo={f:.5f}",
+            "-ar",
+            "48000",
+            "-ac",
+            "2",
+            "-c:a",
+            "pcm_s16le",
+            str(tmp_wav),
+        ],
+        stdin=subprocess.DEVNULL,
+        check=True,
+    )
+    dur = probe_duration(tmp_wav)
+    tmp_wav.replace(wav_path)
+    return dur
+
+
+def find_candidate_audio(search_dir: Path, cue_id: str) -> Optional[Path]:
+    if not search_dir.is_dir():
+        return None
+    for ext in AUDIO_EXTS:
+        p = search_dir / f"{cue_id}{ext}"
+        if p.is_file() and p.stat().st_size > 200:
+            return p
+    return None
+
+
+def strip_trailing_punct(text: str) -> str:
+    cleaned = text.strip()
+    cleaned = re.sub(r"[。！？；，、,.!?;:：—…~～]+$", "", cleaned)
+    return cleaned.strip()
+
+
+def split_director_phrases(text: str, max_chars: int = 16) -> List[str]:
+    if not text:
+        return []
+    cleaned = re.sub(r"^[\[【][^\]】]{1,12}[\]】]\s*", "", text.strip())
+    cleaned = cleaned.replace("——", "，").replace("：", "，").replace("；", "，")
+    raw_parts = [strip_trailing_punct(p) for p in re.split(r"[，。！？、…\n]+", cleaned) if strip_trailing_punct(p)]
+    phrases: List[str] = []
+    for p in raw_parts:
+        p = re.sub(r"[「」『』“”\"'()（）]", "", p).strip()
+        if not p:
+            continue
+        if len(p) <= max_chars:
+            phrases.append(p)
+        else:
+            mid = len(p) // 2
+            phrases.append(p[:mid].strip())
+            phrases.append(p[mid:].strip())
+    return [p for p in phrases if p]
+
+
+def format_luxury_card_text(card_text: str) -> str:
+    """
+    Format luxury card text for SRT display.
+    Splits ONLY on explicit newline or `' / '` (spaces around slash) so tokens like `'24/7'` or `'1/100'` stay intact.
+    """
+    if not card_text:
+        return ""
+    lines: List[str] = []
+    for raw_line in card_text.split("\n"):
+        for part in raw_line.split(" / "):
+            p = part.strip()
+            if p:
+                lines.append(p)
+    return "\n".join(lines)
+
+
+def ms_to_srt_ts(ms: int) -> str:
+    ms = max(0, int(ms))
+    hrs, rem = divmod(ms, 3_600_000)
+    mins, rem = divmod(rem, 60_000)
+    secs, millis = divmod(rem, 1000)
+    return f"{hrs:02d}:{mins:02d}:{secs:02d},{millis:03d}"
+
+
+def _all_sections(spec: Dict[str, Any]) -> List[Tuple[str, Dict[str, Any]]]:
+    secs: List[Tuple[str, Dict[str, Any]]] = []
+    if "cold_open" in spec and isinstance(spec["cold_open"], dict):
+        secs.append(("COLD_OPEN", spec["cold_open"]))
+    for idx, act in enumerate(spec.get("acts") or [], start=1):
+        secs.append((str(act.get("act_id") or f"ACT_{idx}"), act))
+    return secs
+
+
+# ---------------------------------------------------------------------------
+# Subcommand 1: prepare-brief
+# ---------------------------------------------------------------------------
+def _collect_pronunciation_entries(spec: Dict[str, Any], spoken_texts: List[str]) -> List[Dict[str, str]]:
+    rows: List[Dict[str, str]] = []
+    seen_keys: set[str] = set()
+
+    # 1. Spec-declared terroir_research.polyphone_pronunciations
+    terroir = spec.get("terroir_research") or {}
+    for item in terroir.get("polyphone_pronunciations") or []:
+        if isinstance(item, dict):
+            term = str(item.get("term") or item.get("word") or item.get("char") or "").strip()
+            reading = str(item.get("pinyin") or item.get("pronunciation") or item.get("note") or "").strip()
+            if term and term not in seen_keys:
+                seen_keys.add(term)
+                rows.append({"term": term, "reading": reading or "见项目考据注释", "source": "spec.terroir_research"})
+        elif isinstance(item, str) and item.strip():
+            key = item.strip()[:24]
+            if key not in seen_keys:
+                seen_keys.add(key)
+                rows.append({"term": item.strip(), "reading": "项目考据强制校准", "source": "spec.terroir_research"})
+
+    # 2. Legacy spec.pronunciation_notes
+    for note in spec.get("pronunciation_notes") or []:
+        s = str(note).strip()
+        if s and s[:24] not in seen_keys:
+            seen_keys.add(s[:24])
+            rows.append({"term": s, "reading": "spec.pronunciation_notes", "source": "spec.pronunciation_notes"})
+
+    # 3. Auto-matched POLYPHONE_DICT
+    for term, desc in match_polyphones(spoken_texts):
+        if term not in seen_keys:
+            seen_keys.add(term)
+            rows.append({"term": term, "reading": desc, "source": "POLYPHONE_DICT"})
+
+    return rows
+
+
+def cmd_prepare_brief(args: argparse.Namespace) -> int:
+    project_dir = Path(args.project_dir).resolve()
+    spec_path = _resolve_spec_path(args.spec, project_dir)
+    spec = json.loads(spec_path.read_text(encoding="utf-8"))
+
+    timeline_path = project_dir / "timeline_25fps.json"
+    timeline = json.loads(timeline_path.read_text(encoding="utf-8")) if timeline_path.is_file() else None
+    tl_shots = (
+        {ev["shot_id"]: ev for ev in timeline.get("events", []) if ev.get("event_type") == "shot"}
+        if timeline
+        else {}
+    )
+
+    redub_dir = project_dir / "redub_kit"
+    new_vo_dir = redub_dir / "new_vo"
+    new_vo_dir.mkdir(parents=True, exist_ok=True)
+
+    sections = _all_sections(spec)
+    all_shot_ids = [s["shot_id"] for _, sec in sections for s in sec.get("shots") or []]
+    last_shot_id = all_shot_ids[-1] if all_shot_ids else ""
+
+    archetype = str(spec.get("archetype") or "atelier_sculpture_design")
+    arch_meta = ARCHETYPE_METADATA.get(archetype, {})
+    brand = spec.get("brand_vi") or {}
+    titles = spec.get("titles") or {}
+    outer_title = str(titles.get("outer_title") or spec.get("project_slug") or project_dir.name)
+
+    cues: List[Dict[str, Any]] = []
+    spoken_texts: List[str] = []
+
+    for sec_id, sec in sections:
+        sec_title = str(sec.get("act_title") or sec_id)
+        for shot in sec.get("shots") or []:
+            sid = str(shot["shot_id"])
+            is_endcard = (sid == last_shot_id) or bool(shot.get("is_endcard", False))
+            tl_ev = tl_shots.get(sid, {})
+            d_vo = str(shot.get("director_vo") or "").strip()
+            l_vo = str(shot.get("luxury_vo") or "").strip()
+
+            if d_vo:
+                spoken_texts.append(d_vo)
+                if sid == "S01":
+                    style_a = (
+                        "★黄金冷开场（净时长严控 2.1s~2.7s，锁定 <=4.20s 冷开场）："
+                        "王左导演冷面松弛干声，平静笃定，绝不嬉笑，零背景喧哗"
+                    )
+                elif shot.get("mode") == "hybrid" or d_vo.endswith(("：", "——")):
+                    style_a = "冷静克制的导演拆解男中音，句尾自然悬停递麦给 B 轨顶奢男低音"
+                else:
+                    style_a = "王左式冷面毒舌吐槽男中音：语速利落自然（约 4.1~4.5 字/秒），反转前微顿 0.15s，拒绝播音朗诵腔"
+
+                cues.append(
+                    {
+                        "cue_index": len(cues) + 1,
+                        "cue_id": f"{sid}_A",
+                        "shot_id": sid,
+                        "section_id": sec_id,
+                        "section_title": sec_title,
+                        "track": "A_DIRECTOR",
+                        "is_endcard": False,
+                        "language_code": "zh-CN",
+                        "recommended_gemini_voice": "Charon",
+                        "alternate_voice": "Puck",
+                        "style_instruction": style_a,
+                        "spoken_text": d_vo,
+                        "visual_context": str(shot.get("visual_description") or ""),
+                        "target_wav_abs": str(new_vo_dir / f"{sid}_A.wav"),
+                        "target_wav_rel": f"redub_kit/new_vo/{sid}_A.wav",
+                        "ref_duration_sec": float(tl_ev.get("dur_a_sec") or 0.0),
+                    }
+                )
+
+            if l_vo:
+                spoken_texts.append(l_vo)
+                b_lang = str(tl_ev.get("b_lang") or detect_luxury_lang(l_vo, shot.get("luxury_vo_lang")))
+                track_code = "B_LUXURY_CN" if b_lang == "zh-CN" else f"B_LUXURY_{b_lang.split('-')[0].upper()}"
+                if is_endcard:
+                    style_b = (
+                        f"★终极品牌落版庄严男低音（{b_lang}）：极度低沉宽厚、字字沉稳如钟鸣，"
+                        "缓慢庄严一字一顿念出落版词，仅输出纯净人声干声 WAV（下游自动挂载厅堂混响）"
+                    )
+                else:
+                    style_b = (
+                        f"顶奢大片史诗男低音炮（{b_lang}）：低沉浑厚强胸腔共鸣，语速放慢约 25%，"
+                        "庄重肃穆绝不笑场，仅输出纯净人声干声 WAV（下游自动挂载混响与低频增益）"
+                    )
+                cues.append(
+                    {
+                        "cue_index": len(cues) + 1,
+                        "cue_id": f"{sid}_B",
+                        "shot_id": sid,
+                        "section_id": sec_id,
+                        "section_title": sec_title,
+                        "track": track_code,
+                        "is_endcard": is_endcard,
+                        "language_code": b_lang,
+                        "recommended_gemini_voice": "Orus",
+                        "alternate_voice": "Fenrir",
+                        "style_instruction": style_b,
+                        "spoken_text": l_vo,
+                        "visual_context": str(shot.get("visual_description") or ""),
+                        "target_wav_abs": str(new_vo_dir / f"{sid}_B.wav"),
+                        "target_wav_rel": f"redub_kit/new_vo/{sid}_B.wav",
+                        "ref_duration_sec": float(tl_ev.get("dur_b_sec") or 0.0),
+                    }
+                )
+
+    pron_rows = _collect_pronunciation_entries(spec, spoken_texts)
+    max_per_batch = max(1, int(args.max_cues_per_batch))
+    batches = [cues[i : i + max_per_batch] for i in range(0, len(cues), max_per_batch)] or [[]]
+
+    track_counts: Dict[str, int] = {}
+    for c in cues:
+        track_counts[c["track"]] = track_counts.get(c["track"], 0) + 1
+
+    manifest = {
+        "schema_version": "2.0",
+        "engine_version": VERSION,
+        "recommended_model": "Carbon",
+        "project_slug": str(spec.get("project_slug") or project_dir.name),
+        "project_title": f"{outer_title} ({brand.get('brand_name_en', '')} · {brand.get('brand_name_cn', '')})",
+        "project_dir": str(project_dir),
+        "output_vo_dir": str(new_vo_dir),
+        "total_cues": len(cues),
+        "max_cues_per_batch": max_per_batch,
+        "batch_count": len(batches),
+        "track_counts": track_counts,
+        "voice_casting": {
+            "A_DIRECTOR": {"primary": "Charon", "alternate": "Puck", "note": arch_meta.get("voice_a", "导演干声")},
+            "B_LUXURY": {"primary": "Orus", "alternate": "Fenrir", "note": arch_meta.get("voice_b", "顶奢男低音干声")},
+        },
+        "polyphone_table": pron_rows,
+        "cues": cues,
+    }
+    manifest_path = redub_dir / "cues_manifest.json"
+    manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+    def _render_brief_md(batch_cues: List[Dict[str, Any]], batch_idx: int, total_batches: int) -> str:
+        track_summary = " + ".join(f"`{k}` {v} 条" for k, v in track_counts.items())
+        batch_label = f"（第 {batch_idx}/{total_batches} 批，共 {len(batch_cues)} 条）" if total_batches > 1 else f"（全量 {len(batch_cues)} 条）"
+        lines: List[str] = [
+            f"# Gemini App 双人格配音任务书：《{outer_title}》{batch_label}",
+            "",
+            "## 0. 执行约束（严格遵守）",
+            '- **指定调用模型**：`model="Carbon"`（Gemini App Task 模式）。',
+            f"- **唯一允许输出目录**：`{new_vo_dir}`（严禁写入任何临时系统目录，所有音频必须落盘为绝对路径 `{new_vo_dir}/<cue_id>.wav`）。",
+            f"- **配音清单元数据**：`{manifest_path}`。",
+            f"- **轨道分布**：总计 **{len(cues)} 条**（{track_summary}）；本任务书包含 **{len(batch_cues)} 条**。",
+            "- **干声红线**：只生成纯净人声干声（WAV/MP3/M4A 均可，推荐 24kHz/48kHz WAV），严禁带背景音乐或过重混响。",
+            "- **防截断硬规则**：逐条独立保存 `<cue_id>.wav`，`S01_A` 净时长控制在 `2.1s~2.7s`。",
+            "",
+            "## 1. 选角音色与多音字校准红线",
+            "",
+            "| 轨道 | 首选音色 | 备选音色 | 演绎基调 |",
+            "| :--- | :--- | :--- | :--- |",
+            f"| `A_DIRECTOR` | **`Charon`** | `Puck` | {arch_meta.get('voice_a', '王左导演冷面松弛男中音干声')} |",
+            f"| `B_LUXURY_*` | **`Orus`** | `Fenrir` | {arch_meta.get('voice_b', '顶奢大片庄严低沉男低音干声')} |",
+            "",
+            "### 多音字 / 生僻字强制读音表（自动匹配 + 考据词条）",
+            "",
+            "| 词条 / 单字 | 强制读音与避坑说明 | 来源 |",
+            "| :--- | :--- | :--- |",
+        ]
+        if pron_rows:
+            for r in pron_rows:
+                lines.append(f"| `{r['term']}` | {r['reading']} | `{r['source']}` |")
+        else:
+            lines.append("| （无特殊多音字） | 按标准普通话自然播读 | `auto` |")
+
+        lines.extend(
+            [
+                "",
+                "## 2. 逐条配音明细表",
+                "",
+                "| # | 输出文件名 | 轨道 / 推荐音色 | 播读原文（一字不改） | 演绎语气提示 |",
+                "| :---: | :--- | :--- | :--- | :--- |",
+            ]
+        )
+        for c in batch_cues:
+            ec = " **[ENDCARD]**" if c.get("is_endcard") else ""
+            lines.append(
+                f"| {c['cue_index']:02d} | `{c['cue_id']}.wav` | `{c['track']}`{ec} / **{c['recommended_gemini_voice']}** (`{c['language_code']}`) | "
+                f"**{c['spoken_text']}** | {c['style_instruction']} |"
+            )
+
+        lines.extend(
+            [
+                "",
+                "## 3. 完工回执契约",
+                f"确认上述全部 **{len(batch_cues)} 个** 音频文件均已非空写入 `{new_vo_dir}` 后，简要汇报生成文件数量，且回复的**最后一行必须严格且仅包含以下四个大写字母**：",
+                "",
+                "DONE",
+            ]
+        )
+        return "\n".join(lines) + "\n"
+
+    main_brief_path = redub_dir / "00_GEMINI_APP_VO_BRIEF.md"
+    main_brief_path.write_text(_render_brief_md(batches[0], 1, len(batches)), encoding="utf-8")
+    extra_briefs: List[Path] = []
+    if len(batches) > 1:
+        for b_idx, b_cues in enumerate(batches, start=1):
+            bp = redub_dir / f"00_GEMINI_APP_VO_BRIEF_batch{b_idx}.md"
+            bp.write_text(_render_brief_md(b_cues, b_idx, len(batches)), encoding="utf-8")
+            extra_briefs.append(bp)
+
+    print(
+        f"✅ Prepared VO brief ({len(cues)} cues, {len(pron_rows)} polyphone notes, {len(batches)} batch(es)):\n"
+        f"   - {manifest_path}\n"
+        f"   - {main_brief_path}"
+        + (f"\n   - Batch briefs: {', '.join(p.name for p in extra_briefs)}" if extra_briefs else "")
+    )
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# Subcommand 2: sync-timeline
+# ---------------------------------------------------------------------------
+def _prepare_vo_wav(
+    cue_id: str,
+    vo_raw_dir: Path,
+    search_dirs: List[Path],
+) -> Tuple[Path, float, bool]:
+    """
+    Ensure `vo_raw_dir/<cue_id>.wav` exists in 48kHz 2ch pcm_s16le format.
+    Idempotent if already normalized in `assets/vo_raw/` and no newer override exists in search_dirs.
+    Returns (wav_path, duration_sec, was_converted).
+    """
+    dst_wav = vo_raw_dir / f"{cue_id}.wav"
+    for sdir in search_dirs:
+        if sdir.resolve() == vo_raw_dir.resolve():
+            continue
+        cand = find_candidate_audio(sdir, cue_id)
+        if cand is not None:
+            dur = normalize_and_trim_wav(cand, dst_wav)
+            return dst_wav, dur, True
+
+    if dst_wav.is_file() and dst_wav.stat().st_size > 200:
+        info = probe_audio_info(dst_wav)
+        if info["codec_name"] == "pcm_s16le" and info["sample_rate"] == 48000 and info["channels"] == 2 and info["duration"] > 0.1:
+            return dst_wav, info["duration"], False
+        dur = normalize_and_trim_wav(dst_wav, dst_wav)
+        return dst_wav, dur, True
+
+    # Also check alternate extensions inside vo_raw_dir itself
+    alt = find_candidate_audio(vo_raw_dir, cue_id)
+    if alt is not None:
+        dur = normalize_and_trim_wav(alt, dst_wav)
+        return dst_wav, dur, True
+
+    raise FileNotFoundError(f"Missing voiceover audio for cue '{cue_id}' in {vo_raw_dir} or {search_dirs}")
+
+
+def _compute_shot_layout(
+    shot: Dict[str, Any],
+    is_last_shot: bool,
+    dur_a: float,
+    dur_b: float,
+    tighten_visual_slack: bool = False,
+) -> Tuple[int, float, Optional[float], Optional[float]]:
+    """
+    Compute compact v2 shot timing:
+      - Pure A: +0.24s (lead 0.08 + tail 0.16; S01: lead 0.10 + tail 0.14)
+      - Pure B: +0.40s (lead 0.14 + tail 0.26)
+      - Hybrid: +0.48s (lead 0.08 + gap 0.20 + tail 0.20)
+      - Endcard: +1.00s (Pure B: lead 0.35 + tail 0.65; Hybrid: lead 0.08 + gap 0.22 + tail 0.70)
+    """
+    sid = str(shot["shot_id"])
+    d_vo = str(shot.get("director_vo") or "").strip()
+    l_vo = str(shot.get("luxury_vo") or "").strip()
+    spec_dur = float(shot.get("duration_sec") or 3.0)
+
+    if d_vo and l_vo:
+        if is_last_shot:
+            lead_a, gap_ab, tail_b = 0.08, 0.22, 0.70
+        else:
+            lead_a, gap_ab, tail_b = 0.08, 0.20, 0.20
+        min_audio_dur = lead_a + dur_a + gap_ab + dur_b + tail_b
+        base_dur = max(1.60, min_audio_dur) if tighten_visual_slack else max(spec_dur, min_audio_dur)
+        frames = int(math.ceil(base_dur * FPS))
+        final_dur = frames / FPS
+        a_off = lead_a
+        b_off = round((lead_a + dur_a + gap_ab) * FPS) / FPS
+        return frames, final_dur, a_off, b_off
+
+    if d_vo:
+        if sid == "S01":
+            lead_a, tail_a = 0.10, 0.14
+            min_audio_dur = lead_a + dur_a + tail_a
+            s01_floor = min(max(3.80, spec_dur), 4.20)
+            base_dur = max(s01_floor, min_audio_dur)
+        else:
+            lead_a, tail_a = 0.08, 0.16
+            min_audio_dur = lead_a + dur_a + tail_a
+            base_dur = max(1.60, min_audio_dur) if tighten_visual_slack else max(spec_dur, min_audio_dur)
+        frames = int(math.ceil(base_dur * FPS))
+        final_dur = frames / FPS
+        return frames, final_dur, lead_a, None
+
+    if l_vo:
+        if is_last_shot:
+            lead_b, tail_b = 0.35, 0.65
+        else:
+            lead_b, tail_b = 0.14, 0.26
+        min_audio_dur = lead_b + dur_b + tail_b
+        base_dur = max(1.60, min_audio_dur) if tighten_visual_slack else max(spec_dur, min_audio_dur)
+        frames = int(math.ceil(base_dur * FPS))
+        final_dur = frames / FPS
+        return frames, final_dur, None, lead_b
+
+    # Silent visual breathing shot
+    base_dur = max(1.50, min(spec_dur, 3.0)) if tighten_visual_slack else spec_dur
+    frames = max(1, int(round(base_dur * FPS)))
+    return frames, frames / FPS, None, None
+
+
+def _build_timeline_and_srts(
+    project_dir: Path,
+    spec: Dict[str, Any],
+    cue_durations: Dict[str, float],
+    min_dur: float,
+    max_dur: float,
+    tighten_visual_slack: bool = False,
+) -> Tuple[Dict[str, Any], List[Tuple[int, int, str]], List[Tuple[int, int, str]]]:
+    sections = _all_sections(spec)
+    all_shot_ids = [s["shot_id"] for _, sec in sections for s in sec.get("shots") or []]
+    last_shot_id = all_shot_ids[-1] if all_shot_ids else ""
+
+    archetype = str(spec.get("archetype") or "atelier_sculpture_design")
+    archetype_label = str(
+        spec.get("archetype_label") or ARCHETYPE_METADATA.get(archetype, {}).get("label", archetype)
+    )
+    trans = resolve_transition_style(spec)
+    shutter_frames = int(trans["frames"])
+
+    brand_vi = dict(spec.get("brand_vi") or {})
+    endcard_baked = bool(brand_vi.get("endcard_has_baked_slogan", False))
+    brand_vi["endcard_has_baked_slogan"] = endcard_baked
+
+    clips_dir = project_dir / "assets" / "clips"
+    events: List[Dict[str, Any]] = []
+    srt_a_cues: List[Tuple[int, int, str]] = []
+    srt_b_cues: List[Tuple[int, int, str]] = []
+
+    cur_frame = 0
+    shutter_idx = 0
+
+    for sec_idx, (sec_id, sec) in enumerate(sections):
+        sec_title = str(sec.get("act_title") or sec_id)
+        bgm_cue = str(sec.get("bgm_cue") or "")
+        is_montage = bool(sec.get("is_montage_act", False))
+
+        for shot in sec.get("shots") or []:
+            sid = str(shot["shot_id"])
+            is_last_shot = (sid == last_shot_id) or bool(shot.get("is_endcard", False))
+            d_vo = str(shot.get("director_vo") or "").strip()
+            l_vo = str(shot.get("luxury_vo") or "").strip()
+            l_card = str(shot.get("luxury_card") or "").strip()
+
+            dur_a = cue_durations.get(f"{sid}_A", 0.0) if d_vo else 0.0
+            wav_a_rel = f"assets/vo_raw/{sid}_A.wav" if d_vo else None
+
+            dur_b = cue_durations.get(f"{sid}_B", 0.0) if l_vo else 0.0
+            wav_b_rel = f"assets/vo_raw/{sid}_B.wav" if l_vo else None
+            b_lang = detect_luxury_lang(l_vo, shot.get("luxury_vo_lang")) if l_vo else "zh-CN"
+            is_foreign_b = bool(l_vo and b_lang != "zh-CN")
+
+            shot_frames, final_dur, a_off, b_off = _compute_shot_layout(
+                shot, is_last_shot, dur_a, dur_b, tighten_visual_slack=tighten_visual_slack
+            )
+            shot_start_sec = cur_frame / FPS
+
+            # Build luxury_card_cue first so director_subtitles can strictly avoid ANY overlap
+            luxury_card_cue: Optional[Dict[str, Any]] = None
+            if l_card:
+                if b_off is not None:
+                    card_start = max(0.0, b_off - 0.04)
+                elif a_off is not None:
+                    card_start = min(final_dur - 0.40, a_off + dur_a + 0.10)
+                else:
+                    card_start = 0.12
+                card_end = max(card_start + 0.25, final_dur - 0.06)
+                card_end = min(card_end, final_dur - 0.04)
+                luxury_card_cue = {
+                    "text": l_card,
+                    "offset_start_sec": round(card_start, 3),
+                    "offset_end_sec": round(card_end, 3),
+                    "suppress_visual_overlay": bool(is_last_shot and endcard_baked),
+                }
+
+            # Build director_subtitles (strictly before luxury_card_cue.offset_start_sec - 0.05)
+            phrases_a = split_director_phrases(d_vo)
+            sub_cues_a: List[Dict[str, Any]] = []
+            if phrases_a and a_off is not None:
+                hard_cap = final_dur - 0.04
+                if luxury_card_cue is not None:
+                    hard_cap = min(hard_cap, luxury_card_cue["offset_start_sec"] - 0.05)
+                elif b_off is not None:
+                    hard_cap = min(hard_cap, b_off - 0.05)
+                avail_span = max(0.20, hard_cap - a_off)
+                span_a = min(max(dur_a, 0.35), avail_span)
+
+                total_chars = sum(len(p) for p in phrases_a) or 1
+                t_cursor = a_off
+                for idx_p, ph in enumerate(phrases_a):
+                    ph_dur = span_a * (len(ph) / total_chars)
+                    if idx_p == len(phrases_a) - 1:
+                        t_end = min(a_off + span_a + 0.06, hard_cap)
+                    else:
+                        t_end = min(t_cursor + ph_dur, hard_cap)
+                    if t_end <= t_cursor + 0.04:
+                        t_end = min(t_cursor + 0.04, hard_cap)
+                    if t_end > t_cursor:
+                        sub_cues_a.append(
+                            {
+                                "text": ph,
+                                "offset_start_sec": round(t_cursor, 3),
+                                "offset_end_sec": round(t_end, 3),
+                            }
+                        )
+                    t_cursor = t_end
+
+            # Append to global SRT tracks with strict integer ms non-overlap
+            for sc in sub_cues_a:
+                s_ms = int(round((shot_start_sec + sc["offset_start_sec"]) * 1000))
+                e_ms = int(round((shot_start_sec + sc["offset_end_sec"]) * 1000))
+                if srt_a_cues and s_ms < srt_a_cues[-1][1]:
+                    s_ms = srt_a_cues[-1][1]
+                if e_ms > s_ms:
+                    srt_a_cues.append((s_ms, e_ms, sc["text"]))
+
+            if luxury_card_cue is not None:
+                s_ms = int(round((shot_start_sec + luxury_card_cue["offset_start_sec"]) * 1000))
+                e_ms = int(round((shot_start_sec + luxury_card_cue["offset_end_sec"]) * 1000))
+                # Guarantee zero overlap with last A cue
+                if srt_a_cues and s_ms < srt_a_cues[-1][1]:
+                    s_ms = srt_a_cues[-1][1]
+                if srt_b_cues and s_ms < srt_b_cues[-1][1]:
+                    s_ms = srt_b_cues[-1][1]
+                if e_ms > s_ms:
+                    srt_b_cues.append((s_ms, e_ms, format_luxury_card_text(luxury_card_cue["text"])))
+
+            # STATIC end_image_rel binding from spec.json (NEVER nulled out by .exists()!)
+            if shot.get("end_image_rel"):
+                end_image_rel: Optional[str] = str(shot["end_image_rel"])
+            elif shot.get("end_frame_prompt_en"):
+                end_image_rel = f"assets/frames/{sid}_end.jpg"
+            elif (project_dir / "assets" / "frames" / f"{sid}_end.jpg").is_file():
+                end_image_rel = f"assets/frames/{sid}_end.jpg"
+            else:
+                end_image_rel = None
+
+            clip_file = clips_dir / f"{sid}.mp4"
+            has_clip = clip_file.is_file() and clip_file.stat().st_size > 1024
+
+            events.append(
+                {
+                    "event_type": "shot",
+                    "section_id": sec_id,
+                    "section_title": sec_title,
+                    "bgm_cue": bgm_cue,
+                    "is_montage_act": is_montage,
+                    "shot_id": sid,
+                    "is_endcard": is_last_shot,
+                    "endcard_has_baked_slogan": endcard_baked,
+                    "mode": str(shot.get("mode") or ("hybrid" if (d_vo and l_vo) else ("director" if d_vo else ("luxury" if l_vo else "silent")))),
+                    "start_frame": cur_frame,
+                    "duration_frames": shot_frames,
+                    "end_frame": cur_frame + shot_frames,
+                    "start_sec": round(cur_frame / FPS, 3),
+                    "duration_sec": round(final_dur, 3),
+                    "end_sec": round((cur_frame + shot_frames) / FPS, 3),
+                    "image_rel": str(shot.get("image_rel") or f"assets/frames/{sid}.jpg"),
+                    "end_image_rel": end_image_rel,
+                    "clip_rel": f"assets/clips/{sid}.mp4" if has_clip else None,
+                    "clip_frames_dir_rel": f"assets/clip_frames/{sid}" if has_clip else None,
+                    "shot_scale": str(shot.get("shot_scale") or ""),
+                    "camera_motion": str(shot.get("camera_motion") or ""),
+                    "visual_description": str(shot.get("visual_description") or ""),
+                    "foley_sfx": str(shot.get("foley_sfx") or ""),
+                    "match_cut_note": str(shot.get("match_cut_note") or ""),
+                    "director_vo": d_vo,
+                    "luxury_vo": l_vo,
+                    "luxury_card": l_card,
+                    "b_lang": b_lang,
+                    "is_foreign_b": is_foreign_b,
+                    "wav_a_rel": wav_a_rel,
+                    "dur_a_sec": round(dur_a, 3),
+                    "a_start_offset_sec": a_off,
+                    "wav_b_rel": wav_b_rel,
+                    "dur_b_sec": round(dur_b, 3),
+                    "b_start_offset_sec": b_off,
+                    "director_subtitles": sub_cues_a,
+                    "luxury_card_cue": luxury_card_cue,
+                }
+            )
+            cur_frame += shot_frames
+
+        if sec_idx < len(sections) - 1 and sec.get("shutter_after", True) and shutter_frames > 0:
+            shutter_idx += 1
+            events.append(
+                {
+                    "event_type": "shutter",
+                    "shutter_id": f"T{shutter_idx}",
+                    "preset": trans["preset"],
+                    "after_section": sec_id,
+                    "next_section": sections[sec_idx + 1][0],
+                    "start_frame": cur_frame,
+                    "duration_frames": shutter_frames,
+                    "end_frame": cur_frame + shutter_frames,
+                    "start_sec": round(cur_frame / FPS, 3),
+                    "duration_sec": round(shutter_frames / FPS, 3),
+                    "end_sec": round((cur_frame + shutter_frames) / FPS, 3),
+                    "primary_hex": trans["primary_hex"],
+                    "secondary_hex": trans["secondary_hex"],
+                    "flash_hex": trans["flash_hex"],
+                    "description": trans["description"],
+                    "foley_sfx": trans["foley_sfx"],
+                }
+            )
+            cur_frame += shutter_frames
+
+    style_block = {
+        "preset": trans["preset"],
+        "frames": shutter_frames,
+        "primary_hex": trans["primary_hex"],
+        "secondary_hex": trans["secondary_hex"],
+        "flash_hex": trans["flash_hex"],
+        "description": trans["description"],
+    }
+
+    timeline = {
+        "schema_version": "2.0",
+        "project_slug": str(spec.get("project_slug") or project_dir.name),
+        "archetype": archetype,
+        "archetype_label": archetype_label,
+        "duration_bounds_sec": {"min": min_dur, "max": max_dur},
+        "titles": spec.get("titles") or {},
+        "humble_item": spec.get("humble_item") or {},
+        "brand_vi": brand_vi,
+        "transition_style": style_block,
+        "shutter_style": dict(style_block),
+        "fps": FPS,
+        "width": 1920,
+        "height": 1080,
+        "total_frames": cur_frame,
+        "total_duration_sec": round(cur_frame / FPS, 3),
+        "cover_hero_rel": str(spec.get("cover_hero_rel") or "assets/frames/COVER_HERO.jpg"),
+        "events": events,
+    }
+    return timeline, srt_a_cues, srt_b_cues
+
+
+def _assert_zero_srt_overlap(cues_a: List[Tuple[int, int, str]], cues_b: List[Tuple[int, int, str]]) -> None:
+    for ia, (sa, ea, ta) in enumerate(cues_a):
+        for ib, (sb, eb, tb) in enumerate(cues_b):
+            if min(ea, eb) > max(sa, sb):
+                raise AssertionError(
+                    f"SRT overlap detected! A#{ia+1}({sa}-{ea}ms '{ta}') vs B#{ib+1}({sb}-{eb}ms '{tb}')"
+                )
+    for track_name, cues in (("A", cues_a), ("B", cues_b)):
+        for i in range(len(cues) - 1):
+            if cues[i][1] > cues[i + 1][0]:
+                raise AssertionError(f"SRT internal overlap on Track {track_name} between #{i+1} and #{i+2}")
+
+
+def _write_srt(path: Path, cues: List[Tuple[int, int, str]]) -> None:
+    blocks: List[str] = []
+    for idx, (s_ms, e_ms, text) in enumerate(cues, start=1):
+        blocks.append(f"{idx}\n{ms_to_srt_ts(s_ms)} --> {ms_to_srt_ts(e_ms)}\n{text}")
+    content = ("\n\n".join(blocks) + "\n") if blocks else ""
+    path.write_text(content, encoding="utf-8")
+
+
+def cmd_sync_timeline(args: argparse.Namespace) -> int:
+    project_dir = Path(args.project_dir).resolve()
+    spec_path = _resolve_spec_path(args.spec, project_dir)
+    spec = json.loads(spec_path.read_text(encoding="utf-8"))
+
+    min_dur, max_dur = resolve_duration_bounds(spec, None, args.min_duration_sec, args.max_duration_sec)
+    max_atempo = max(1.0, min(1.15, float(args.auto_atempo)))
+
+    vo_raw_dir = project_dir / "assets" / "vo_raw"
+    vo_raw_dir.mkdir(parents=True, exist_ok=True)
+    search_dirs: List[Path] = []
+    if args.vo_src:
+        search_dirs.append(Path(args.vo_src).resolve())
+    redub_new_vo = project_dir / "redub_kit" / "new_vo"
+    if redub_new_vo.is_dir():
+        search_dirs.append(redub_new_vo)
+
+    sections = _all_sections(spec)
+    all_shots = [shot for _, sec in sections for shot in (sec.get("shots") or [])]
+    last_shot_id = all_shots[-1]["shot_id"] if all_shots else ""
+
+    cue_durations: Dict[str, float] = {}
+    cue_paths: Dict[str, Path] = {}
+    converted_count = 0
+
+    for shot in all_shots:
+        sid = str(shot["shot_id"])
+        if str(shot.get("director_vo") or "").strip():
+            cid = f"{sid}_A"
+            wp, dur, conv = _prepare_vo_wav(cid, vo_raw_dir, search_dirs)
+            cue_durations[cid] = dur
+            cue_paths[cid] = wp
+            if conv:
+                converted_count += 1
+        if str(shot.get("luxury_vo") or "").strip():
+            cid = f"{sid}_B"
+            wp, dur, conv = _prepare_vo_wav(cid, vo_raw_dir, search_dirs)
+            cue_durations[cid] = dur
+            cue_paths[cid] = wp
+            if conv:
+                converted_count += 1
+
+    # Safe S01 guard: <= 4.20s without EVER truncating voice!
+    if "S01_A" in cue_durations:
+        s01_total = 0.10 + cue_durations["S01_A"] + 0.14
+        if s01_total > 4.20:
+            needed = cue_durations["S01_A"] / max(0.5, 4.20 - 0.24)
+            if max_atempo > 1.0 and needed <= max_atempo:
+                new_d = apply_atempo_inplace(cue_paths["S01_A"], needed)
+                print(
+                    f"  [S01 guard] Applied light atempo={needed:.3f}x to S01_A.wav "
+                    f"({cue_durations['S01_A']:.3f}s -> {new_d:.3f}s) to fit <=4.20s cold open."
+                )
+                cue_durations["S01_A"] = new_d
+            else:
+                print(
+                    f"  WARN [S01 guard]: S01_A total ({s01_total:.2f}s) exceeds 4.20s "
+                    f"(needs {needed:.2f}x > auto-atempo {max_atempo:.2f}x); keeping full unclipped voice.",
+                    file=sys.stderr,
+                )
+
+    # Single-cue overflow guard (non-endcard shot > 6.0s solely from a single cue)
+    if max_atempo > 1.0:
+        for shot in all_shots:
+            sid = str(shot["shot_id"])
+            is_last = (sid == last_shot_id) or bool(shot.get("is_endcard", False))
+            if is_last or sid == "S01":
+                continue
+            d_vo = str(shot.get("director_vo") or "").strip()
+            l_vo = str(shot.get("luxury_vo") or "").strip()
+            if d_vo and not l_vo:
+                d_a = cue_durations.get(f"{sid}_A", 0.0)
+                if d_a + 0.24 > 6.0:
+                    needed = d_a / (6.0 - 0.24)
+                    if needed <= max_atempo:
+                        new_d = apply_atempo_inplace(cue_paths[f"{sid}_A"], needed)
+                        print(f"  [cue guard] Applied atempo={needed:.3f}x to {sid}_A.wav ({d_a:.3f}s -> {new_d:.3f}s)")
+                        cue_durations[f"{sid}_A"] = new_d
+            elif l_vo and not d_vo:
+                d_b = cue_durations.get(f"{sid}_B", 0.0)
+                if d_b + 0.40 > 6.0:
+                    needed = d_b / (6.0 - 0.40)
+                    if needed <= max_atempo:
+                        new_d = apply_atempo_inplace(cue_paths[f"{sid}_B"], needed)
+                        print(f"  [cue guard] Applied atempo={needed:.3f}x to {sid}_B.wav ({d_b:.3f}s -> {new_d:.3f}s)")
+                        cue_durations[f"{sid}_B"] = new_d
+
+    # First pass build
+    timeline, srt_a, srt_b = _build_timeline_and_srts(project_dir, spec, cue_durations, min_dur, max_dur, False)
+
+    # If total duration exceeds max_dur, first tighten visual-only slack, then apply conservative atempo <= max_atempo
+    if timeline["total_duration_sec"] > max_dur:
+        timeline_tight, srt_a_tight, srt_b_tight = _build_timeline_and_srts(
+            project_dir, spec, cue_durations, min_dur, max_dur, True
+        )
+        if timeline_tight["total_duration_sec"] <= max_dur:
+            timeline, srt_a, srt_b = timeline_tight, srt_a_tight, srt_b_tight
+            print(f"  [duration guard] Tightened visual-only slack -> {timeline['total_duration_sec']:.2f}s <= {max_dur:.1f}s")
+        elif max_atempo > 1.0:
+            excess = timeline_tight["total_duration_sec"] - max_dur + 0.40
+            total_vo = sum(cue_durations.values())
+            if total_vo > 1.0:
+                needed_factor = total_vo / max(1.0, total_vo - excess)
+                applied_factor = min(max_atempo, max(1.01, needed_factor))
+                print(
+                    f"  [duration guard] Total {timeline_tight['total_duration_sec']:.2f}s > {max_dur:.1f}s; "
+                    f"applying conservative uniform atempo={applied_factor:.4f}x across {len(cue_paths)} VO cues..."
+                )
+                for cid, wp in sorted(cue_paths.items()):
+                    cue_durations[cid] = apply_atempo_inplace(wp, applied_factor)
+                timeline, srt_a, srt_b = _build_timeline_and_srts(
+                    project_dir, spec, cue_durations, min_dur, max_dur, True
+                )
+                print(f"  [duration guard] Post-atempo duration: {timeline['total_duration_sec']:.2f}s")
+
+    # Strict 0ms overlap assertion!
+    _assert_zero_srt_overlap(srt_a, srt_b)
+
+    timeline_path = project_dir / "timeline_25fps.json"
+    srt_a_path = project_dir / "03_director_narration.srt"
+    srt_b_path = project_dir / "04_luxury_slogan_cards.srt"
+
+    timeline_path.write_text(json.dumps(timeline, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    _write_srt(srt_a_path, srt_a)
+    _write_srt(srt_b_path, srt_b)
+
+    shots_ev = [e for e in timeline["events"] if e["event_type"] == "shot"]
+    shutters_ev = [e for e in timeline["events"] if e["event_type"] == "shutter"]
+    in_bounds = min_dur <= timeline["total_duration_sec"] <= max_dur
+    status_icon = "✅" if in_bounds else "⚠️"
+    print(
+        f"{status_icon} Synced timeline_25fps.json (v2.0): {len(shots_ev)} shots + {len(shutters_ev)} transitions "
+        f"({timeline['transition_style']['preset']}), {timeline['total_frames']}f = {timeline['total_duration_sec']:.2f}s "
+        f"[bounds: {min_dur:.1f}s~{max_dur:.1f}s] | VO converted: {converted_count}/{len(cue_paths)} | "
+        f"SRTs: A={len(srt_a)}, B={len(srt_b)} (0ms overlap verified)"
+    )
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# Main CLI Entrypoint
+# ---------------------------------------------------------------------------
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="tvc_vo_timeline.py",
+        description=f"Luxury Parody TVC Studio v{VERSION} — VO Brief & 25fps Timeline Sync CLI.",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_prep = sub.add_parser("prepare-brief", help="Create redub_kit/cues_manifest.json & 00_GEMINI_APP_VO_BRIEF.md.")
+    p_prep.add_argument("--spec", required=True, help="Path to project *spec*.json.")
+    p_prep.add_argument("--project-dir", required=True, help="Project directory.")
+    p_prep.add_argument("--max-cues-per-batch", type=int, default=40, help="Max cues per Gemini App batch (default: 40).")
+    p_prep.set_defaults(func=cmd_prepare_brief)
+
+    p_sync = sub.add_parser("sync-timeline", help="Normalize VO WAVs and generate timeline_25fps.json + 0ms-overlap SRTs.")
+    p_sync.add_argument("--spec", required=True, help="Path to project *spec*.json.")
+    p_sync.add_argument("--project-dir", required=True, help="Project directory.")
+    p_sync.add_argument("--vo-src", default=None, help="Optional directory containing newly recorded Sxx_A/B audio files.")
+    p_sync.add_argument("--min-duration-sec", type=float, default=None, help="Override minimum duration bound (seconds).")
+    p_sync.add_argument("--max-duration-sec", type=float, default=None, help="Override maximum duration bound (seconds).")
+    p_sync.add_argument(
+        "--auto-atempo",
+        type=float,
+        default=1.08,
+        help="Maximum conservative FFmpeg atempo speedup (default: 1.08; set 1.0 to disable).",
+    )
+    p_sync.set_defaults(func=cmd_sync_timeline)
+
+    return parser
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    return int(args.func(args))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
