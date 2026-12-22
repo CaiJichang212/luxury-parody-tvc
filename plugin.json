@@ -1,0 +1,12 @@
+{
+  "name": "luxury-parody-tvc",
+  "displayName": "Luxury Parody TVC Studio (平民特产顶奢大片工坊)",
+  "version": "2.0.0",
+  "description": "王左导演风平民特产反差顶奢大片工业管线 v2.0：支持8大跨领域顶奢美学母版、7套无齿孔电影光学/物理程序转场、TTS实证字数与可配置120-180s时长门禁、两波次物理锁锚防漂移、以及纯标准库零复制共享渲染/母带/剪映导出引擎。",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "把2.5元一块的剑门豆腐干用瑞士独立制表工坊美学（haute_horology_engineering）拍成吃不起的样子，全流程产出1080p25成片、双封面与剪映7轨草稿",
+    "把老北京布鞋按西式先锋高定旷野大片（western_haute_couture）+ noir_jcut 光学暗场转场全流程编译制作，严控145-175s黄金完播带",
+    "把9块9不锈钢大脸盆按意大利现代雕塑家居（atelier_sculpture_design）+ brushed_blade 金属光刃转场拍成买不起的样子，输出全套生产资产与广播级母带"
+  ]
+}

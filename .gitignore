@@ -1,0 +1,45 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+
+# Swift / macOS build artifacts
+.build/
+.swiftpm/
+*.dSYM/
+*.o
+*.swiftmodule
+*.swiftdoc
+
+# macOS / Editor
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Local secrets & environment
+.env
+.env.*
+*.local
+
+# Generated TVC render / QA / draft outputs
+*.mp4
+*.mov
+*.wav
+*.mp3
+*.m4a
+qa_*.jpg
+transition_gallery/
+jianying_draft/
+output/
+*.log
