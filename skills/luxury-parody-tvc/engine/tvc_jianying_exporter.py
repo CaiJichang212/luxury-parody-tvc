@@ -1241,6 +1241,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--max-duration-sec", type=float, default=None, help="Override maximum duration QA bound (default 180.0s)")
     parser.add_argument("--date", default=None, help="Override YYYY-MM-DD prefix for Bilibili release copy")
     parser.add_argument("--draft-only", action="store_true", help="Skip updating SRT, storyboard, and Bilibili copy")
+    parser.add_argument("--overwrite-copy", action="store_true", default=False, help="Overwrite existing non-empty *-B站发布文案.md (default: preserve curated copy)")
     parser.add_argument("--with-remotion", action="store_true", default=False, help="Opt-in optional Remotion metadata manifest (default: False; ZERO remotion-studio/ created)")
     args = parser.parse_args(argv)
 
@@ -1272,9 +1273,13 @@ def main(argv: Optional[List[str]] = None) -> int:
 
         date_str = infer_date_prefix(project_dir, args.date)
         bili_path = project_dir / f"{date_str}-{clean_title}-B站发布文案.md"
-        bili_path.write_text(build_bilibili_copy_md(timeline, spec), encoding="utf-8")
+        if args.overwrite_copy or (not bili_path.is_file()) or bili_path.stat().st_size == 0:
+            bili_path.write_text(build_bilibili_copy_md(timeline, spec), encoding="utf-8")
+            copy_note = f"Bilibili copy -> {bili_path.name}"
+        else:
+            copy_note = f"Preserved existing Bilibili copy -> {bili_path.name}"
         passed_n = sum(1 for v in qa_flags.values() if v)
-        print(f"[OK] Dual SRT (0ms overlap), Storyboard ({passed_n}/{len(qa_flags)} QA PASS), & Bilibili copy -> {bili_path.name}")
+        print(f"[OK] Dual SRT (0ms overlap), Storyboard ({passed_n}/{len(qa_flags)} QA PASS), & {copy_note}")
 
     draft_dir, summary = export_jianying_draft(project_dir, timeline, spec, draft_name, a_cues, b_cues, srt_check)
 

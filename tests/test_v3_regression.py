@@ -727,6 +727,43 @@ class TestV3Regression(unittest.TestCase):
             data = json.loads(proc.stdout)
             self.assertEqual(data["gemini_parent_hint"], str(root.resolve()))
 
+    def test_23_spec_schema_compact_and_jianying_preserve_curated_copy(self) -> None:
+        schema_doc = SKILL_ROOT / "references" / "spec-schema-compact.md"
+        self.assertTrue(schema_doc.is_file())
+        self.assertLessEqual(len(schema_doc.read_text(encoding="utf-8").splitlines()), 95)
+        skill_md = (SKILL_ROOT / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("spec-schema-compact.md", skill_md)
+        self.assertIn("Never read `build_tvc_package.py`", skill_md)
+
+        with tempfile.TemporaryDirectory(prefix="tvc_v3_copy_") as td:
+            proj = Path(td)
+            spec = copy.deepcopy(self.base_spec)
+            res = compiler.compile_package(spec, proj, registry_path=None)
+            (proj / "spec.json").write_text(json.dumps(spec, ensure_ascii=False, indent=2), encoding="utf-8")
+            tl = res["timeline"]["timeline_25fps"]
+            for ev in tl["events"]:
+                if ev.get("event_type") == "shot":
+                    _make_dummy_png(proj / ev["image_rel"], 64, 36)
+                    if ev.get("end_image_rel"):
+                        _make_dummy_png(proj / ev["end_image_rel"], 64, 36)
+                    if str(ev.get("director_vo") or "").strip():
+                        _make_dummy_wav(proj / "assets" / "vo_raw" / f"{ev['shot_id']}_A.wav", dur_sec=0.5)
+                    if str(ev.get("luxury_vo") or "").strip():
+                        _make_dummy_wav(proj / "assets" / "vo_raw" / f"{ev['shot_id']}_B.wav", dur_sec=0.5)
+            _make_dummy_wav(proj / "assets" / "audio" / "master_14lufs.wav", dur_sec=1.0)
+            clean_title = tvc_jianying_exporter.sanitize_filename(spec["titles"]["outer_title"])
+            bili_path = proj / f"2026-12-24-{clean_title}-B站发布文案.md"
+            curated = "# 精修定制版 B 站发布文案\n保留校验标记 CURATED_KEEP_ME\n"
+            bili_path.write_text(curated, encoding="utf-8")
+
+            rc1 = tvc_jianying_exporter.main(["--project-dir", str(proj), "--date", "2026-12-24"])
+            self.assertEqual(rc1, 0)
+            self.assertEqual(bili_path.read_text(encoding="utf-8"), curated)
+
+            rc2 = tvc_jianying_exporter.main(["--project-dir", str(proj), "--date", "2026-12-24", "--overwrite-copy"])
+            self.assertEqual(rc2, 0)
+            self.assertNotIn("CURATED_KEEP_ME", bili_path.read_text(encoding="utf-8"))
+
 
 def verify_real_specs() -> int:
     """Non-destructive regression verification across all 8 real 2026-12-22 spec.json files (writes only to /tmp)."""

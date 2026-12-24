@@ -42,7 +42,7 @@ python3 "$SKILL_DIR/engine/tvc_ops.py" preflight --project-dir "<PROJ>" --reserv
 ```
 
 ### Step 1–2 — Terroir Research, L3 References & Strict 25fps Compile
-Load L3 references on demand (`$SKILL_DIR/references/archetype-and-vi-matrix.md` and `rhetoric-and-aigc-playbook.md`), write `<PROJ>/spec.json` (with `terroir_research.polyphone_pronunciations`, `mandatory_geometry_tokens`, `endcard_has_baked_slogan: false`, explicit `"end_anchor_refs": []` on landscape Match Cuts), and compile until exit `0`:
+Load ONLY the 3 L3 references on demand (`$SKILL_DIR/references/archetype-and-vi-matrix.md`, `rhetoric-and-aigc-playbook.md`, and `spec-schema-compact.md`). **Never read `build_tvc_package.py`, `engine/*.py`, full `tvc_series_registry.json`, or historical `spec.json` files** (keeps peak context `≤ 65K`). Write `<PROJ>/spec.json` (with `terroir_research.polyphone_pronunciations`, `mandatory_geometry_tokens`, `endcard_has_baked_slogan: false`, explicit `"end_anchor_refs": []` on landscape Match Cuts) and compile until exit `0`:
 ```bash
 python3 "$SKILL_DIR/scripts/build_tvc_package.py" "<PROJ>/spec.json" --out-dir "<PROJ>" --strict
 ```
