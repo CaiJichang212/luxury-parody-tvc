@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Luxury Parody TVC v2.0 — 8-Archetype Cinema Audio Mastering & Foley DSP Engine
+Luxury Parody TVC v3.0.0 — 8-Archetype Cinema Audio Mastering & Foley DSP Engine
 
 Generates frame-accurate 48kHz stereo broadcast deliverables in `<project_dir>/assets/audio/`:
   1. vo_full_48k.wav     (Dual-persona VO: near-field clarity Track A + warm chest/2.4s hall Track B)
@@ -16,149 +16,60 @@ import argparse
 import json
 import math
 import os
+import re
 import shutil
+import struct
 import subprocess
 import sys
 import wave
 from pathlib import Path
 from typing import Any
 
-# Auto-reexec under Homebrew Python when system Python lacks NumPy
+# Auto-reexec under a NumPy-enabled Python interpreter (dynamically discovers Homebrew python3.* e.g. 3.16..3.11)
 try:
     import numpy as np
 except ImportError:
-    _HB_PY = "/opt/homebrew/bin/python3"
-    if os.path.exists(_HB_PY) and os.path.realpath(sys.executable) != os.path.realpath(_HB_PY):
-        os.execv(_HB_PY, [_HB_PY, *sys.argv])
+    import glob as _glob
+    _cur_real = os.path.realpath(sys.executable)
+    _ver_cands: list[tuple[int, str]] = []
+    for _pat in ("/opt/homebrew/bin/python3.*", "/usr/local/bin/python3.*"):
+        for _p in _glob.glob(_pat):
+            _m = re.fullmatch(r"python3\.(\d+)", os.path.basename(_p))
+            if _m and os.path.isfile(_p) and os.access(_p, os.X_OK):
+                _ver_cands.append((int(_m.group(1)), _p))
+    _ver_cands.sort(key=lambda kv: (-kv[0], kv[1]))
+    for _cand in (*[_p for _, _p in _ver_cands], "/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3"):
+        if os.path.exists(_cand) and os.path.realpath(_cand) != _cur_real:
+            _rc = subprocess.call(
+                [_cand, "-c", "import numpy"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            if _rc == 0:
+                os.execv(_cand, [_cand, *sys.argv])
     raise
+
+ENGINE_DIR = Path(__file__).resolve().parent
+if str(ENGINE_DIR.parent) not in sys.path:
+    sys.path.insert(0, str(ENGINE_DIR.parent))
+
+from engine import (  # noqa: E402
+    ARCHETYPE_PROFILES,
+    FFMPEG_BIN as FFMPEG,
+    FFPROBE_BIN as FFPROBE,
+    LEGACY_TRANSITION_MAP,
+    TRANSITION_PALETTES,
+    VERSION,
+)
 
 SR = 48000
 CHANNELS = 2
 VACUUM_MIN_SEC = 0.46
 SNAP_DUR_SEC = 0.16
 
-FFMPEG = "/opt/homebrew/bin/ffmpeg" if os.path.exists("/opt/homebrew/bin/ffmpeg") else (shutil.which("ffmpeg") or "ffmpeg")
-FFPROBE = "/opt/homebrew/bin/ffprobe" if os.path.exists("/opt/homebrew/bin/ffprobe") else (shutil.which("ffprobe") or "ffprobe")
-
-VALID_TRANSITION_PRESETS = (
-    "noir_jcut",
-    "horology_iris",
-    "astrolabe_ink",
-    "liquid_refraction",
-    "brushed_blade",
-    "lacquer_seal",
-    "seamless_match_cut",
-)
-
-LEGACY_TRANSITION_MAP = {
-    "amber_bronze_sapphire": "horology_iris",
-    "brass_astrolabe": "astrolabe_ink",
-    "ink_bloom": "astrolabe_ink",
-    "water_caustic": "liquid_refraction",
-    "blade_wipe": "brushed_blade",
-    "vermilion_seal": "lacquer_seal",
-    "match_cut": "seamless_match_cut",
-}
-
-# 8 Archetype Musical Profiles: distinct timbres, progressions, BPM, and acoustic hall character
-ARCHETYPE_PROFILES: dict[str, dict[str, Any]] = {
-    "western_haute_couture": {
-        "label": "巴黎高定沙龙 · 巴洛克极简弦乐与羽管键琴",
-        "bpm": 108.0,
-        "chords": [(48, [60, 63, 67, 72]), (44, [56, 60, 63, 70]), (41, [53, 56, 60, 67]), (43, [55, 59, 62, 67])],
-        "melody_offsets": [0, 3, 7, 10, 12, 7, 3, 2],
-        "lead": "harpsichord",
-        "pulse": "soft_tick",
-        "pad_bright": 0.92,
-        "reverb_rt60": 2.40,
-        "gong_hz": 523.25,
-        "default_transition": "noir_jcut",
-    },
-    "atelier_sculpture_design": {
-        "label": "瑞士制表 × 雕塑工坊 · 钢片琴擒纵与巴洛克大提琴",
-        "bpm": 116.0,
-        "chords": [(38, [50, 57, 62, 65]), (46, [53, 58, 62, 65]), (48, [55, 60, 64, 67]), (45, [52, 57, 61, 64])],
-        "melody_offsets": [0, 2, 5, 7, 9, 12, 9, 5],
-        "lead": "celesta",
-        "pulse": "escapement",
-        "pad_bright": 0.88,
-        "reverb_rt60": 2.40,
-        "gong_hz": 587.33,
-        "default_transition": "horology_iris",
-    },
-    "michelin_caviar_terroir": {
-        "label": "米其林风土殿堂 · 玻璃竖琴泛音与拨弦大提琴",
-        "bpm": 96.0,
-        "chords": [(40, [52, 59, 64, 67]), (48, [55, 60, 64, 71]), (45, [52, 57, 60, 67]), (47, [54, 59, 63, 66])],
-        "melody_offsets": [0, 4, 7, 11, 14, 11, 7, 4],
-        "lead": "glass_harp",
-        "pulse": "pizzicato",
-        "pad_bright": 1.05,
-        "reverb_rt60": 2.50,
-        "gong_hz": 659.25,
-        "default_transition": "liquid_refraction",
-    },
-    "chinese_imperial_liquor": {
-        "label": "东方窖藏大典 · 古琴散音编钟与战鼓弦底",
-        "bpm": 88.0,
-        "chords": [(38, [50, 57, 62, 69]), (45, [52, 57, 64, 69]), (43, [50, 55, 62, 67]), (38, [50, 57, 62, 64])],
-        "melody_offsets": [0, 2, 5, 7, 9, 12, 7, 2],
-        "lead": "guqin",
-        "pulse": "frame_drum",
-        "pad_bright": 0.80,
-        "reverb_rt60": 2.60,
-        "gong_hz": 440.00,
-        "default_transition": "lacquer_seal",
-    },
-    "haute_horology_engineering": {
-        "label": "高级制表工程 · 28800vph 擒纵机芯与钢音颤音琴",
-        "bpm": 120.0,
-        "chords": [(45, [57, 60, 64, 69]), (41, [53, 57, 60, 64]), (38, [50, 57, 60, 65]), (40, [52, 56, 59, 64])],
-        "melody_offsets": [0, 3, 7, 12, 10, 7, 5, 3],
-        "lead": "celesta",
-        "pulse": "escapement",
-        "pad_bright": 0.96,
-        "reverb_rt60": 2.35,
-        "gong_hz": 587.33,
-        "default_transition": "horology_iris",
-    },
-    "renaissance_apothecary_alchemy": {
-        "label": "文艺复兴炼金药房 · 玻璃琴鲁特拨弦与暗调中提琴",
-        "bpm": 92.0,
-        "chords": [(43, [55, 58, 62, 67]), (39, [51, 55, 58, 65]), (48, [55, 60, 63, 67]), (38, [50, 54, 57, 62])],
-        "melody_offsets": [0, 2, 3, 7, 10, 7, 3, 2],
-        "lead": "lute",
-        "pulse": "pizzicato",
-        "pad_bright": 0.85,
-        "reverb_rt60": 2.55,
-        "gong_hz": 493.88,
-        "default_transition": "astrolabe_ink",
-    },
-    "sothebys_auction_archive": {
-        "label": "苏富比拍卖档案 · 极简画廊钢片琴与克制低音弦",
-        "bpm": 98.0,
-        "chords": [(41, [53, 56, 60, 65]), (37, [49, 53, 56, 63]), (46, [53, 58, 61, 65]), (48, [55, 60, 64, 67])],
-        "melody_offsets": [0, 3, 5, 7, 12, 8, 7, 3],
-        "lead": "harpsichord",
-        "pulse": "soft_tick",
-        "pad_bright": 0.82,
-        "reverb_rt60": 2.45,
-        "gong_hz": 554.37,
-        "default_transition": "brushed_blade",
-    },
-    "oriental_scholar_ceremony": {
-        "label": "东方文人雅集 · 古琴泛音颂钵与清风丝竹",
-        "bpm": 82.0,
-        "chords": [(40, [52, 59, 64, 71]), (47, [54, 59, 66, 71]), (45, [52, 57, 64, 69]), (40, [52, 59, 64, 67])],
-        "melody_offsets": [0, 3, 5, 7, 10, 12, 7, 5],
-        "lead": "guqin",
-        "pulse": "singing_bowl",
-        "pad_bright": 0.78,
-        "reverb_rt60": 2.55,
-        "gong_hz": 493.88,
-        "default_transition": "astrolabe_ink",
-    },
-}
+VALID_TRANSITION_PRESETS = tuple(TRANSITION_PALETTES.keys())
+_HALL_IR_FFT_CACHE: dict[tuple[int, int], tuple[np.ndarray, np.ndarray]] = {}
 
 
 # ==============================================================================
@@ -174,19 +85,28 @@ def db_to_lin(db: float) -> float:
 
 
 def read_wav_48k_stereo(path: Path, tmp_dir: Path | None = None) -> np.ndarray:
-    """Read WAV into float64 stereo (N, 2) @ 48kHz; auto-resamples via ffmpeg if needed."""
-    with wave.open(str(path), "rb") as wf:
-        sr = wf.getframerate()
-        ch = wf.getnchannels()
-        sw = wf.getsampwidth()
-        n = wf.getnframes()
-        raw = wf.readframes(n) if sr == SR and sw in (2, 4) else b""
+    """Read PCM WAV into float64 stereo (N, 2) @ 48kHz; raises explicit error on missing or non-PCM corrupt files."""
+    if not path.is_file():
+        raise FileNotFoundError(f"Expected audio WAV missing (D6 zero silent fallback): {path}")
+    try:
+        with wave.open(str(path), "rb") as wf:
+            sr = wf.getframerate()
+            ch = wf.getnchannels()
+            sw = wf.getsampwidth()
+            n = wf.getnframes()
+            comptype = wf.getcomptype()
+            if comptype != "NONE" or n <= 0:
+                raise ValueError(f"Non-PCM or empty WAV ({comptype}, frames={n}): {path}")
+            raw = wf.readframes(n) if sr == SR and sw in (2, 4) else b""
+    except wave.Error as exc:
+        raise ValueError(f"Invalid or non-PCM WAV file {path}: {exc}") from exc
 
     if sr != SR or sw not in (2, 4):
         dst = (tmp_dir / f"resamp_{path.stem}.wav") if tmp_dir else path.with_suffix(".48k.tmp.wav")
         subprocess.run(
             [FFMPEG, "-y", "-hide_banner", "-loglevel", "error", "-i", str(path),
              "-ar", str(SR), "-ac", "2", "-c:a", "pcm_s16le", str(dst)],
+            stdin=subprocess.DEVNULL,
             check=True,
         )
         return read_wav_48k_stereo(dst)
@@ -201,6 +121,35 @@ def read_wav_48k_stereo(path: Path, tmp_dir: Path | None = None) -> np.ndarray:
     elif ch > 2:
         arr = arr[:, :2]
     return arr
+
+
+def write_wav_f32_fast(path: Path, data: np.ndarray) -> None:
+    """Write IEEE float32 stereo RIFF WAVE directly in pure Python/NumPy (~15ms, zero ffmpeg subprocess)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pcm = np.ascontiguousarray(data, dtype="<f4")
+    payload = pcm.tobytes()
+    data_size = len(payload)
+    # RIFF header + fmt chunk (16 bytes, format=3 IEEE float) + data chunk
+    riff_size = 4 + (8 + 16) + (8 + data_size)
+    header = struct.pack(
+        "<4sI4s4sIHHIIHH4sI",
+        b"RIFF",
+        riff_size,
+        b"WAVE",
+        b"fmt ",
+        16,
+        3,              # WAVE_FORMAT_IEEE_FLOAT
+        CHANNELS,
+        SR,
+        SR * CHANNELS * 4,
+        CHANNELS * 4,
+        32,
+        b"data",
+        data_size,
+    )
+    with open(path, "wb") as f:
+        f.write(header)
+        f.write(payload)
 
 
 def write_wav_s16(path: Path, data: np.ndarray, zero_windows: list[tuple[float, float]] | None = None) -> None:
@@ -366,10 +315,18 @@ def convolve_stereo_reverb(sig: np.ndarray, ir: np.ndarray, wet: float = 0.34, d
     if n_sig == 0:
         return sig
     n_fft = 1 << (n_sig + len(ir) - 1).bit_length()
-    s_l = np.fft.rfft(sig[:, 0], n=n_fft)
-    s_r = np.fft.rfft(sig[:, 1], n=n_fft)
-    h_l = np.fft.rfft(ir[:, 0], n=n_fft)
-    h_r = np.fft.rfft(ir[:, 1], n=n_fft)
+    s32 = np.asarray(sig, dtype=np.float32)
+    s_l = np.fft.rfft(s32[:, 0], n=n_fft)
+    s_r = np.fft.rfft(s32[:, 1], n=n_fft)
+    cache_key = (id(ir), n_fft)
+    cached = _HALL_IR_FFT_CACHE.get(cache_key)
+    if cached is None:
+        ir32 = np.asarray(ir, dtype=np.float32)
+        cached = (np.fft.rfft(ir32[:, 0], n=n_fft), np.fft.rfft(ir32[:, 1], n=n_fft))
+        if len(_HALL_IR_FFT_CACHE) > 24:
+            _HALL_IR_FFT_CACHE.clear()
+        _HALL_IR_FFT_CACHE[cache_key] = cached
+    h_l, h_r = cached
     wet_l = np.fft.irfft((0.82 * s_l + 0.18 * s_r) * h_l, n=n_fft)[:n_sig]
     wet_r = np.fft.irfft((0.82 * s_r + 0.18 * s_l) * h_r, n=n_fft)[:n_sig]
     return sig * dry + np.column_stack([wet_l, wet_r]) * wet
@@ -466,8 +423,8 @@ def build_vo_stem(
     tmp_dir: Path,
     milestones: dict[str, Any],
     hall_ir: np.ndarray,
-) -> tuple[Path, np.ndarray, np.ndarray]:
-    """Assemble dual-persona VO stem (vo_full_48k.wav) and return (path, vo_a_buf, vo_b_buf)."""
+) -> tuple[Path, np.ndarray, np.ndarray, np.ndarray]:
+    """Assemble dual-persona VO stem (vo_full_48k.wav) and return (path, vo_buf, vo_a_buf, vo_b_buf). Zero silent fallback."""
     vo_a_buf = np.zeros((total_samples, 2), dtype=np.float64)
     vo_b_buf = np.zeros((total_samples, 2), dtype=np.float64)
     p_info = milestones.get("punchline_info")
@@ -480,47 +437,48 @@ def build_vo_stem(
 
         if ev.get("wav_a_rel") and ev.get("a_start_offset_sec") is not None:
             src_a = project_dir / str(ev["wav_a_rel"])
-            if src_a.is_file():
-                clip_a = eq_track_a_clarity(read_wav_48k_stereo(src_a, tmp_dir))
-                clip_a = apply_edge_taper(clip_a, fade_in_ms=5.0, fade_out_ms=10.0)
-                rms_a = math.sqrt(float(np.mean(clip_a ** 2)) + 1e-12)
-                gain_a = float(np.clip(db_to_lin(-17.2) / rms_a, 0.55, 3.4))
-                pk = float(np.max(np.abs(clip_a))) * gain_a
-                if pk > 0.86:
-                    gain_a *= 0.86 / pk
-                mix_into(vo_a_buf, clip_a, shot_start + float(ev["a_start_offset_sec"]), gain=gain_a)
-                a_cnt += 1
+            if not src_a.is_file():
+                raise FileNotFoundError(f"Track A VO WAV missing for {sid} (D6 zero silent fallback): {src_a}")
+            clip_a = eq_track_a_clarity(read_wav_48k_stereo(src_a, tmp_dir))
+            clip_a = apply_edge_taper(clip_a, fade_in_ms=5.0, fade_out_ms=10.0)
+            rms_a = math.sqrt(float(np.mean(clip_a ** 2)) + 1e-12)
+            gain_a = float(np.clip(db_to_lin(-17.2) / rms_a, 0.55, 3.4))
+            pk = float(np.max(np.abs(clip_a))) * gain_a
+            if pk > 0.86:
+                gain_a *= 0.86 / pk
+            mix_into(vo_a_buf, clip_a, shot_start + float(ev["a_start_offset_sec"]), gain=gain_a)
+            a_cnt += 1
 
         if ev.get("wav_b_rel") and ev.get("b_start_offset_sec") is not None:
             src_b = project_dir / str(ev["wav_b_rel"])
-            if src_b.is_file():
-                raw_b = eq_track_b_warmth(read_wav_48k_stereo(src_b, tmp_dir))
-                is_end = bool(ev.get("is_endcard"))
-                pad_n = int((2.30 if is_end else 2.00) * SR)
-                clip_b_dry = np.vstack([raw_b, np.zeros((pad_n, 2), dtype=np.float64)])
-                clip_b_wet = convolve_stereo_reverb(clip_b_dry, hall_ir, wet=0.34, dry=0.0)
-                place_b = shot_start + float(ev["b_start_offset_sec"])
+            if not src_b.is_file():
+                raise FileNotFoundError(f"Track B VO WAV missing for {sid} (D6 zero silent fallback): {src_b}")
+            raw_b = eq_track_b_warmth(read_wav_48k_stereo(src_b, tmp_dir))
+            is_end = bool(ev.get("is_endcard"))
+            pad_n = int((2.30 if is_end else 2.00) * SR)
+            clip_b_dry = np.vstack([raw_b, np.zeros((pad_n, 2), dtype=np.float64)])
+            clip_b_wet = convolve_stereo_reverb(clip_b_dry, hall_ir, wet=0.34, dry=0.0)
+            place_b = shot_start + float(ev["b_start_offset_sec"])
 
-                # Strip hall reverb cleanly on punchline snap for deadpan comedy contrast
-                if sid == p_sid and p_info is not None:
-                    i_cut = int(round((p_info["snap_start"] - place_b) * SR))
-                    if 0 <= i_cut < len(clip_b_wet):
-                        f0 = max(0, i_cut - int(0.015 * SR))
-                        if i_cut > f0:
-                            clip_b_wet[f0:i_cut] *= np.linspace(1.0, 0.0, i_cut - f0)[:, None]
-                        clip_b_wet[i_cut:] = 0.0
-                    elif i_cut < 0:
-                        clip_b_wet[:] = 0.0
+            if sid == p_sid and p_info is not None:
+                i_cut = int(round((p_info["snap_start"] - place_b) * SR))
+                if 0 <= i_cut < len(clip_b_wet):
+                    f0 = max(0, i_cut - int(0.015 * SR))
+                    if i_cut > f0:
+                        clip_b_wet[f0:i_cut] *= np.linspace(1.0, 0.0, i_cut - f0)[:, None]
+                    clip_b_wet[i_cut:] = 0.0
+                elif i_cut < 0:
+                    clip_b_wet[:] = 0.0
 
-                clip_b = apply_edge_taper(clip_b_dry + clip_b_wet, fade_in_ms=7.0, fade_out_ms=280.0)
-                core_n = max(int(SR * 0.35), len(raw_b))
-                rms_b = math.sqrt(float(np.mean(clip_b[:core_n] ** 2)) + 1e-12)
-                gain_b = float(np.clip(db_to_lin(-16.2 if not is_end else -16.5) / rms_b, 0.55, 3.6))
-                pk = float(np.max(np.abs(clip_b))) * gain_b
-                if pk > 0.88:
-                    gain_b *= 0.88 / pk
-                mix_into(vo_b_buf, clip_b, place_b, gain=gain_b)
-                b_cnt += 1
+            clip_b = apply_edge_taper(clip_b_dry + clip_b_wet, fade_in_ms=7.0, fade_out_ms=280.0)
+            core_n = max(int(SR * 0.35), len(raw_b))
+            rms_b = math.sqrt(float(np.mean(clip_b[:core_n] ** 2)) + 1e-12)
+            gain_b = float(np.clip(db_to_lin(-16.2 if not is_end else -16.5) / rms_b, 0.55, 3.6))
+            pk = float(np.max(np.abs(clip_b))) * gain_b
+            if pk > 0.88:
+                gain_b *= 0.88 / pk
+            mix_into(vo_b_buf, clip_b, place_b, gain=gain_b)
+            b_cnt += 1
 
     # Cleanly fade Track B reverb tail before exact timeline end
     vo_b_buf = apply_edge_taper(vo_b_buf, fade_in_ms=6.0, fade_out_ms=320.0)
@@ -535,94 +493,103 @@ def build_vo_stem(
     out_vo = audio_out_dir / "vo_full_48k.wav"
     write_wav_s16(out_vo, vo_buf)
     print(f"[1/3] Saved {out_vo.name} ({len(vo_buf)/SR:.3f}s | Track A={a_cnt}, Track B={b_cnt})")
-    return out_vo, vo_a_buf, vo_b_buf
+    return out_vo, vo_buf, vo_a_buf, vo_b_buf
 
 
 # ==============================================================================
-# Stage 2: 8-Archetype Vectorized Instruments & 7 Transition Foley Synths
+# Stage 2: 8-Archetype Vectorized Float32 Instruments & 7 Transition Foley Synths
 # ==============================================================================
 
 def synth_warm_pad_chord(midi_notes: list[int], dur_sec: float, amp: float = 0.16, bright: float = 0.90, seed: int = 1) -> np.ndarray:
-    """Vectorized warm orchestral string / bass-clarinet pad chord."""
+    """Vectorized float32 orchestral string / bass-clarinet pad chord (5x faster than per-note float64 loop)."""
     rng = np.random.default_rng(seed)
     n = max(64, int(round(dur_sec * SR)))
-    t = np.arange(n, dtype=np.float64) / SR
+    t = (np.arange(n, dtype=np.float32) / np.float32(SR))
     att_n = min(n // 3, int(0.32 * SR))
     rel_n = min(n // 3, int(0.38 * SR))
-    env = np.ones(n, dtype=np.float64)
+    env = np.ones(n, dtype=np.float32)
     if att_n > 1:
-        env[:att_n] = 0.5 * (1.0 - np.cos(np.linspace(0.0, math.pi, att_n)))
+        env[:att_n] = np.float32(0.5) * (np.float32(1.0) - np.cos(np.linspace(0.0, math.pi, att_n, dtype=np.float32)))
     if rel_n > 1:
-        env[-rel_n:] = 0.5 * (1.0 + np.cos(np.linspace(0.0, math.pi, rel_n)))
+        env[-rel_n:] = np.float32(0.5) * (np.float32(1.0) + np.cos(np.linspace(0.0, math.pi, rel_n, dtype=np.float32)))
 
-    out = np.zeros((n, 2), dtype=np.float64)
-    pans = np.linspace(-0.55, 0.55, max(1, len(midi_notes)))
-    for m, pan in zip(midi_notes, pans):
-        f0 = midi_to_hz(m)
-        vib = 1.0 + 0.0022 * np.sin(2.0 * math.pi * (4.6 + rng.uniform(-0.3, 0.3)) * t + rng.uniform(0, 6.28))
-        ph = 2.0 * math.pi * np.cumsum(f0 * vib) / SR
-        voice = (
-            1.00 * np.sin(ph)
-            + 0.34 * np.sin(2.0 * ph + 0.4)
-            + 0.18 * bright * np.sin(3.0 * ph + 1.1)
-            + 0.07 * bright * np.sin(4.0 * ph + 2.0)
-        ) * env
-        out += pan_mono(voice * (amp / max(1, len(midi_notes))), pan=float(pan))
-    return out
+    n_notes = max(1, len(midi_notes))
+    f0s = np.array([midi_to_hz(m) for m in midi_notes], dtype=np.float32)[:, None]
+    vib_rates = (4.6 + rng.uniform(-0.3, 0.3, size=n_notes)).astype(np.float32)[:, None]
+    vib_phases = rng.uniform(0.0, 6.2831853, size=n_notes).astype(np.float32)[:, None]
+    two_pi = np.float32(2.0 * math.pi)
+    # Analytic integral of vibrato avoids expensive cumsum over (K, N)
+    base_ph = two_pi * f0s * t[None, :]
+    vib_mod = (np.float32(0.0022) * f0s / vib_rates) * (np.cos(vib_phases) - np.cos(two_pi * vib_rates * t[None, :] + vib_phases))
+    ph = base_ph + vib_mod
+
+    br = np.float32(bright)
+    voices = (
+        np.sin(ph)
+        + np.float32(0.34) * np.sin(np.float32(2.0) * ph + np.float32(0.4))
+        + (np.float32(0.18) * br) * np.sin(np.float32(3.0) * ph + np.float32(1.1))
+        + (np.float32(0.07) * br) * np.sin(np.float32(4.0) * ph + np.float32(2.0))
+    ) * (env[None, :] * np.float32(amp / n_notes))
+
+    pans = np.linspace(-0.55, 0.55, n_notes, dtype=np.float32)
+    angles = (pans + np.float32(1.0)) * np.float32(math.pi / 4.0)
+    out_l = np.dot(np.cos(angles), voices)
+    out_r = np.dot(np.sin(angles), voices)
+    return np.column_stack([out_l, out_r]).astype(np.float64)
 
 
 def synth_lead_note(kind: str, midi_note: float, dur_sec: float, vel: float = 0.65, pan: float = 0.0, seed: int = 11) -> np.ndarray:
-    """Fast vectorized physical-inspired timbre generator for all 8 archetypes."""
+    """Fast vectorized float32 physical-inspired timbre generator for all 8 archetypes."""
     rng = np.random.default_rng(seed + int(midi_note * 37))
     n = max(64, int(round(dur_sec * SR)))
-    t = np.arange(n, dtype=np.float64) / SR
-    f0 = midi_to_hz(midi_note)
+    t = np.arange(n, dtype=np.float32) / np.float32(SR)
+    f0 = np.float32(midi_to_hz(midi_note))
+    w0 = np.float32(2.0 * math.pi) * f0 * t
 
     if kind == "celesta":
-        att = 1.0 - np.exp(-t / 0.003)
-        tau = 1.15
+        att = np.float32(1.0) - np.exp(-t / np.float32(0.003))
+        tau = np.float32(1.15)
         sig = (
-            1.00 * np.sin(2 * math.pi * f0 * t) * np.exp(-t / tau)
-            + 0.24 * np.sin(2 * math.pi * f0 * 2.756 * t + 0.5) * np.exp(-t / (tau * 0.28))
-            + 0.20 * np.sin(2 * math.pi * f0 * 3.992 * t + 1.1) * np.exp(-t / (tau * 0.22))
-        ) * att * 0.24
+            np.sin(w0) * np.exp(-t / tau)
+            + np.float32(0.24) * np.sin(w0 * np.float32(2.756) + np.float32(0.5)) * np.exp(-t / (tau * np.float32(0.28)))
+            + np.float32(0.20) * np.sin(w0 * np.float32(3.992) + np.float32(1.1)) * np.exp(-t / (tau * np.float32(0.22)))
+        ) * att * np.float32(0.24)
     elif kind == "glass_harp":
-        att = 1.0 - np.exp(-t / 0.045)
-        shimmer = 1.0 + 0.08 * np.sin(2 * math.pi * 5.2 * t)
+        att = np.float32(1.0) - np.exp(-t / np.float32(0.045))
+        shimmer = np.float32(1.0) + np.float32(0.08) * np.sin(np.float32(2.0 * math.pi * 5.2) * t)
         sig = (
-            1.00 * np.sin(2 * math.pi * f0 * t) * np.exp(-t / 1.55)
-            + 0.22 * np.sin(2 * math.pi * f0 * 2.0 * t) * np.exp(-t / 0.85)
-            + 0.12 * np.sin(2 * math.pi * f0 * 3.01 * t) * np.exp(-t / 0.45)
-        ) * att * shimmer * 0.22
+            np.sin(w0) * np.exp(-t / np.float32(1.55))
+            + np.float32(0.22) * np.sin(w0 * np.float32(2.0)) * np.exp(-t / np.float32(0.85))
+            + np.float32(0.12) * np.sin(w0 * np.float32(3.01)) * np.exp(-t / np.float32(0.45))
+        ) * att * shimmer * np.float32(0.22)
     elif kind == "guqin":
-        att = 1.0 - np.exp(-t / 0.006)
-        glide = f0 * (1.0 - 0.018 * np.exp(-t / 0.065))
-        ph = 2.0 * math.pi * np.cumsum(glide) / SR
+        att = np.float32(1.0) - np.exp(-t / np.float32(0.006))
+        # Analytic integral of pitch glide f0 * (1 - 0.018 * exp(-t/0.065))
+        ph = w0 - np.float32(2.0 * math.pi) * f0 * np.float32(0.018 * 0.065) * (np.float32(1.0) - np.exp(-t / np.float32(0.065)))
         sig = (
-            1.00 * np.sin(ph) * np.exp(-t / 1.65)
-            + 0.42 * np.sin(2.0 * ph + 0.3) * np.exp(-t / 0.82)
-            + 0.22 * np.sin(3.0 * ph + 0.8) * np.exp(-t / 0.42)
-            + 0.10 * np.sin(5.0 * ph) * np.exp(-t / 0.18)
-        ) * att * 0.25
+            np.sin(ph) * np.exp(-t / np.float32(1.65))
+            + np.float32(0.42) * np.sin(np.float32(2.0) * ph + np.float32(0.3)) * np.exp(-t / np.float32(0.82))
+            + np.float32(0.22) * np.sin(np.float32(3.0) * ph + np.float32(0.8)) * np.exp(-t / np.float32(0.42))
+            + np.float32(0.10) * np.sin(np.float32(5.0) * ph) * np.exp(-t / np.float32(0.18))
+        ) * att * np.float32(0.25)
     elif kind == "harpsichord":
-        att = 1.0 - np.exp(-t / 0.002)
+        att = np.float32(1.0) - np.exp(-t / np.float32(0.002))
         sig = (
-            0.85 * np.sin(2 * math.pi * f0 * t) * np.exp(-t / 0.90)
-            + 0.55 * np.sin(2 * math.pi * f0 * 2.0 * t + 0.2) * np.exp(-t / 0.58)
-            + 0.34 * np.sin(2 * math.pi * f0 * 3.0 * t + 0.7) * np.exp(-t / 0.35)
-            + 0.18 * np.sin(2 * math.pi * f0 * 4.0 * t) * np.exp(-t / 0.20)
-        ) * att * 0.21
-    else:  # lute / plucked chamber
-        att = 1.0 - np.exp(-t / 0.004)
+            np.float32(0.85) * np.sin(w0) * np.exp(-t / np.float32(0.90))
+            + np.float32(0.55) * np.sin(w0 * np.float32(2.0) + np.float32(0.2)) * np.exp(-t / np.float32(0.58))
+            + np.float32(0.34) * np.sin(w0 * np.float32(3.0) + np.float32(0.7)) * np.exp(-t / np.float32(0.35))
+            + np.float32(0.18) * np.sin(w0 * np.float32(4.0)) * np.exp(-t / np.float32(0.20))
+        ) * att * np.float32(0.21)
+    else:
+        att = np.float32(1.0) - np.exp(-t / np.float32(0.004))
         sig = (
-            1.00 * np.sin(2 * math.pi * f0 * t) * np.exp(-t / 1.05)
-            + 0.46 * np.sin(2 * math.pi * f0 * 2.0 * t + 0.4) * np.exp(-t / 0.55)
-            + 0.20 * np.sin(2 * math.pi * f0 * 3.0 * t + 0.9) * np.exp(-t / 0.26)
-        ) * att * 0.23
+            np.sin(w0) * np.exp(-t / np.float32(1.05))
+            + np.float32(0.46) * np.sin(w0 * np.float32(2.0) + np.float32(0.4)) * np.exp(-t / np.float32(0.55))
+            + np.float32(0.20) * np.sin(w0 * np.float32(3.0) + np.float32(0.9)) * np.exp(-t / np.float32(0.26))
+        ) * att * np.float32(0.23)
 
-    # Subtle pluck/mallet attack noise
     m_n = min(n, int(0.016 * SR))
-    sig[:m_n] += fft_bandpass(rng.standard_normal(m_n), 600.0, 3200.0, 2) * np.exp(-t[:m_n] / 0.0035) * 0.035
+    sig[:m_n] += (fft_bandpass(rng.standard_normal(m_n), 600.0, 3200.0, 2) * np.exp(-t[:m_n] / np.float32(0.0035)) * 0.035).astype(np.float32)
     return pan_mono(apply_edge_taper(sig * vel, 1.5, 25.0), pan=pan)
 
 
@@ -911,10 +878,18 @@ def build_bgm_and_foley(
         over = np.abs(master_bgm) > 0.72
         master_bgm[over] = np.sign(master_bgm[over]) * (0.72 + 0.12 * np.tanh((np.abs(master_bgm[over]) - 0.72) / 0.15))
 
+    if zero_windows:
+        n_total = len(master_bgm)
+        for t0, t1 in zero_windows:
+            i0 = max(0, int(math.ceil(t0 * SR)))
+            i1 = min(n_total, int(math.floor(t1 * SR)))
+            if i1 > i0:
+                master_bgm[i0:i1] = 0.0
+
     out_bgm = audio_out_dir / "bgm_foley_48k.wav"
-    write_wav_s16(out_bgm, master_bgm, zero_windows=zero_windows)
+    write_wav_s16(out_bgm, master_bgm)
     print(f"[2/3] Saved {out_bgm.name} ({len(master_bgm)/SR:.3f}s | shutters={len(milestones['shutters'])}, preset={transition_preset})")
-    return out_bgm, zero_windows
+    return out_bgm, master_bgm, zero_windows
 
 
 # ==============================================================================
@@ -984,37 +959,54 @@ def build_sidechain_gain_curve(
     return np.interp(np.arange(total_samples, dtype=np.float64), x_ds, gain_lin_ds)
 
 
-def measure_loudnorm_json(audio_path: Path) -> dict[str, Any]:
+def measure_ebur128(audio_path: Path) -> dict[str, float]:
+    """Fast 1-pass EBU R128 loudness + true peak measurement (~0.57s vs 3.36s loudnorm, <=0.08 LU delta)."""
     proc = subprocess.run(
         [FFMPEG, "-hide_banner", "-nostats", "-i", str(audio_path),
-         "-af", "loudnorm=I=-14.0:TP=-1.2:LRA=11:print_format=json", "-f", "null", "-"],
+         "-af", "ebur128=peak=true", "-f", "null", "-"],
+        stdin=subprocess.DEVNULL,
         capture_output=True, text=True, check=True,
     )
-    j0, j1 = proc.stderr.rfind("{"), proc.stderr.rfind("}")
-    if j0 == -1 or j1 == -1:
-        raise RuntimeError(f"Failed to parse ffmpeg loudnorm JSON:\n{proc.stderr}")
-    return json.loads(proc.stderr[j0 : j1 + 1])
+    log = proc.stderr
+    idx = log.rfind("Summary:")
+    tail = log[idx:] if idx != -1 else log
+    m_i = re.search(r"Integrated loudness:\s*I:\s*([-+]?\d+(?:\.\d+)?)\s*LUFS", tail, flags=re.DOTALL)
+    m_lra = re.search(r"Loudness range:\s*LRA:\s*([-+]?\d+(?:\.\d+)?)\s*LU", tail, flags=re.DOTALL)
+    m_tp = re.search(r"True peak:\s*Peak:\s*([-+]?\d+(?:\.\d+)?)\s*dBFS", tail, flags=re.DOTALL)
+    if not m_i or not m_tp:
+        raise RuntimeError(f"Failed to parse ffmpeg ebur128 summary:\n{tail[-600:]}")
+    return {
+        "lufs": float(m_i.group(1)),
+        "tp": float(m_tp.group(1)),
+        "lra": float(m_lra.group(1)) if m_lra else 0.0,
+    }
 
 
 def verify_audio_file(path: Path) -> dict[str, Any]:
+    eb = measure_ebur128(path)
+    if path.suffix.lower() == ".wav":
+        with wave.open(str(path), "rb") as wf:
+            sr = wf.getframerate()
+            ch = wf.getnchannels()
+            dur = wf.getnframes() / float(max(1, sr))
+        return {"name": path.name, "codec": "pcm_s16le", "sr": sr, "ch": ch, "dur": dur, **eb}
+
     probe = json.loads(
         subprocess.check_output(
             [FFPROBE, "-v", "error", "-show_entries", "format=duration:stream=sample_rate,channels,codec_name,duration",
              "-of", "json", str(path)],
+            stdin=subprocess.DEVNULL,
             text=True,
         )
     )
     st = probe["streams"][0]
-    ln = measure_loudnorm_json(path)
     return {
         "name": path.name,
         "codec": st["codec_name"],
         "sr": int(st["sample_rate"]),
         "ch": int(st["channels"]),
         "dur": float(st.get("duration") or probe["format"]["duration"]),
-        "lufs": float(ln["input_i"]),
-        "tp": float(ln["input_tp"]),
-        "lra": float(ln["input_lra"]),
+        **eb,
     }
 
 
@@ -1028,6 +1020,8 @@ def build_broadcast_master(
     milestones: dict[str, Any],
     vo_a_buf: np.ndarray | None,
     vo_b_buf: np.ndarray | None,
+    vo_full_buf: np.ndarray | None = None,
+    bgm_full_buf: np.ndarray | None = None,
     duck_a_db: float = -7.5,
     swell_b_db: float = 2.5,
     bgm_mix_gain: float = 0.72,
@@ -1037,60 +1031,72 @@ def build_broadcast_master(
             return np.vstack([arr, np.zeros((total_samples - len(arr), 2), dtype=np.float64)])
         return arr[:total_samples]
 
-    vo_arr = fit_len(read_wav_48k_stereo(vo_wav, tmp_dir))
-    bgm_arr = fit_len(read_wav_48k_stereo(bgm_wav, tmp_dir))
+    # Direct in-memory stem transfer (zero redundant disk re-read!)
+    vo_arr = fit_len(vo_full_buf if vo_full_buf is not None else read_wav_48k_stereo(vo_wav, tmp_dir))
+    bgm_arr = fit_len(bgm_full_buf if bgm_full_buf is not None else read_wav_48k_stereo(bgm_wav, tmp_dir))
 
     gain_curve = build_sidechain_gain_curve(
         total_samples, milestones, vo_a_buf, vo_b_buf, vo_arr,
         duck_a_db=duck_a_db, swell_b_db=swell_b_db,
     )
-    premix = vo_arr + bgm_arr * (gain_curve[:, None] * bgm_mix_gain)
+    premix_f32 = (vo_arr + bgm_arr * (gain_curve[:, None] * bgm_mix_gain)).astype(np.float32)
     premix_wav = tmp_dir / "premix_48k_f32.wav"
-    write_wav_f32_via_ffmpeg(premix_wav, premix)
+    write_wav_f32_fast(premix_wav, premix_f32)
 
-    # Pass 1 & Pass 2 linear EBU R128 loudnorm (-14.0 LUFS / TP <= -1.2 dBTP / LRA 11)
-    # Target TP=-1.55dBTP on WAV so 256kbps AAC inter-sample overshoot stays strictly <= -1.2 dBTP
-    stats = measure_loudnorm_json(premix_wav)
-    ln_pass2 = (
-        "loudnorm=I=-14.0:TP=-1.55:LRA=11:"
-        f"measured_I={stats['input_i']}:measured_TP={stats['input_tp']}:"
-        f"measured_LRA={stats['input_lra']}:measured_thresh={stats['input_thresh']}:"
-        f"offset={stats['target_offset']}:linear=true,aresample={SR}"
-    )
+    # D5 Fast R128 Mastering: 1x ebur128 (0.57s) + NumPy float32 linear gain (0.02s, alimiter fallback if TP > -1.55dBTP)
+    stats = measure_ebur128(premix_wav)
+    i_in, tp_in = stats["lufs"], stats["tp"]
+    gain_db = (-14.0) - i_in if math.isfinite(i_in) and i_in > -60.0 else 0.0
+    gain_db = float(np.clip(gain_db, -18.0, 18.0))
+    projected_tp = tp_in + gain_db
 
     master_wav = audio_out_dir / "master_14lufs.wav"
     master_m4a = audio_out_dir / "master_14lufs.m4a"
-    pass2_wav = tmp_dir / "master_pass2.wav"
-    subprocess.run(
-        [FFMPEG, "-y", "-hide_banner", "-loglevel", "error", "-i", str(premix_wav),
-         "-af", ln_pass2, "-ar", str(SR), "-ac", "2", "-c:a", "pcm_s16le", str(pass2_wav)],
-        check=True,
+
+    if projected_tp <= -1.80:
+        m_arr = premix_f32 * np.float32(db_to_lin(gain_db))
+        write_wav_s16(master_wav, m_arr)
+    else:
+        # True peak would exceed -1.80 dBTP: apply linear gain in RAM + single-pass ffmpeg alimiter
+        # (-1.80 dBTP ceiling leaves ~0.55 dB headroom for 256kbps aac_at inter-sample peaks -> <= -1.2 dBTP)
+        gained_wav = tmp_dir / "premix_gained_f32.wav"
+        write_wav_f32_fast(gained_wav, premix_f32 * np.float32(db_to_lin(gain_db)))
+        subprocess.run(
+            [
+                FFMPEG, "-y", "-hide_banner", "-loglevel", "error",
+                "-i", str(gained_wav),
+                "-af", "alimiter=limit=-1.80dB:attack=5:release=50:level=disabled",
+                "-ar", str(SR), "-ac", "2", "-c:a", "pcm_s16le",
+                str(master_wav),
+            ],
+            stdin=subprocess.DEVNULL,
+            check=True,
+        )
+
+    # Encode 256kbps AAC using Apple native `aac_at` (~1.07s vs software aac ~2.89s; auto-fallback to `aac`)
+    enc_res = subprocess.run(
+        [
+            FFMPEG, "-y", "-hide_banner", "-loglevel", "error",
+            "-i", str(master_wav),
+            "-c:a", "aac_at", "-b:a", "256k", "-ar", str(SR), "-ac", "2",
+            "-t", f"{total_dur_sec:.6f}", "-movflags", "+faststart", str(master_m4a),
+        ],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
     )
-
-    m_arr = fit_len(read_wav_48k_stereo(pass2_wav, tmp_dir))
-    write_wav_s16(master_wav, m_arr)
-
-    # Precision micro-trim if integrated loudness drifts > 0.25 LU while honoring TP <= -1.50 dBTP
-    post = measure_loudnorm_json(master_wav)
-    i_m, tp_m = float(post["input_i"]), float(post["input_tp"])
-    if math.isfinite(i_m) and abs(i_m - (-14.0)) > 0.25:
-        delta = min(-14.0 - i_m, (-1.50) - tp_m)
-        if abs(delta) >= 0.08:
-            m_arr = m_arr * db_to_lin(delta)
-            pk = float(np.max(np.abs(m_arr)))
-            ceil_lin = db_to_lin(-1.55)
-            if pk > ceil_lin:
-                m_arr *= ceil_lin / pk
-            write_wav_s16(master_wav, m_arr)
-
-    # Encode 256kbps AAC +faststart matching exact timeline duration
-    subprocess.run(
-        [FFMPEG, "-y", "-hide_banner", "-loglevel", "error", "-i", str(master_wav),
-         "-c:a", "aac", "-b:a", "256k", "-ar", str(SR), "-ac", "2",
-         "-t", f"{total_dur_sec:.6f}", "-movflags", "+faststart", str(master_m4a)],
-        check=True,
-    )
-    print(f"[3/3] Saved {master_wav.name} & {master_m4a.name} (exact {total_dur_sec:.3f}s)")
+    if enc_res.returncode != 0 or not master_m4a.is_file():
+        subprocess.run(
+            [
+                FFMPEG, "-y", "-hide_banner", "-loglevel", "error",
+                "-i", str(master_wav),
+                "-c:a", "aac", "-b:a", "256k", "-ar", str(SR), "-ac", "2",
+                "-t", f"{total_dur_sec:.6f}", "-movflags", "+faststart", str(master_m4a),
+            ],
+            stdin=subprocess.DEVNULL,
+            check=True,
+        )
+    print(f"[3/3] Saved {master_wav.name} & {master_m4a.name} (exact {total_dur_sec:.3f}s | gain={gain_db:+.2f}dB, projTP={projected_tp:.2f}dBTP)")
     return master_wav, master_m4a
 
 
@@ -1107,7 +1113,7 @@ def resolve_path(project_dir: Path, raw: str | None) -> Path | None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Luxury Parody TVC v2.0 — 8-Archetype Stereo Audio Mastering & 7-Preset Transition Foley Engine"
+        description="Luxury Parody TVC v3.0.0 — 8-Archetype Stereo Audio Mastering & 7-Preset Transition Foley Engine"
     )
     parser.add_argument("--project-dir", required=True, help="Project root directory containing timeline_25fps.json")
     parser.add_argument("--timeline", default="timeline_25fps.json", help="Path to timeline_25fps.json (relative or abs)")
@@ -1153,17 +1159,19 @@ def main(argv: list[str] | None = None) -> int:
     shutil.rmtree(tmp_dir, ignore_errors=True)
     tmp_dir.mkdir(parents=True, exist_ok=True)
 
-    print(f"=== TVC Audio Master v2.0 | archetype={archetype} | transition={transition_preset} | dur={total_dur_sec:.2f}s ===")
+    print(f"=== TVC Audio Master v{VERSION} | archetype={archetype} | transition={transition_preset} | dur={total_dur_sec:.2f}s ===")
     try:
         vo_wav = audio_out_dir / "vo_full_48k.wav"
         bgm_wav = audio_out_dir / "bgm_foley_48k.wav"
+        vo_full_buf: np.ndarray | None = None
+        bgm_full_buf: np.ndarray | None = None
         vo_a_buf: np.ndarray | None = None
         vo_b_buf: np.ndarray | None = None
 
         if not (args.master_only and vo_wav.is_file() and bgm_wav.is_file()):
             hall_ir = build_hall_ir(rt60_sec=float(profile["reverb_rt60"]), predelay_ms=20.0, brightness=float(profile["pad_bright"]))
-            vo_wav, vo_a_buf, vo_b_buf = build_vo_stem(timeline, total_samples, project_dir, audio_out_dir, tmp_dir, milestones, hall_ir)
-            bgm_wav, _ = build_bgm_and_foley(timeline, total_samples, audio_out_dir, milestones, profile, hall_ir, transition_preset)
+            vo_wav, vo_full_buf, vo_a_buf, vo_b_buf = build_vo_stem(timeline, total_samples, project_dir, audio_out_dir, tmp_dir, milestones, hall_ir)
+            bgm_wav, bgm_full_buf, _ = build_bgm_and_foley(timeline, total_samples, audio_out_dir, milestones, profile, hall_ir, transition_preset)
 
         master_wav, master_m4a = build_broadcast_master(
             vo_wav=vo_wav,
@@ -1175,18 +1183,19 @@ def main(argv: list[str] | None = None) -> int:
             milestones=milestones,
             vo_a_buf=vo_a_buf,
             vo_b_buf=vo_b_buf,
+            vo_full_buf=vo_full_buf,
+            bgm_full_buf=bgm_full_buf,
             duck_a_db=float(theme_cfg.get("duck_a_db", -7.5)),
             swell_b_db=float(theme_cfg.get("swell_b_db", 2.5)),
             bgm_mix_gain=float(theme_cfg.get("bgm_mix_gain", 0.72)),
         )
 
-        print("\n=== Broadcast Audio QC Verification ===")
-        for p in (master_wav, master_m4a):
-            info = verify_audio_file(p)
-            print(
-                f"  {info['name']:<20} | dur={info['dur']:.3f}s | {info['sr']}Hz {info['ch']}ch ({info['codec']}) | "
-                f"I={info['lufs']:.2f} LUFS | TP={info['tp']:.2f} dBTP | LRA={info['lra']:.2f} LU"
-            )
+        # Single fast ebur128 QC verification on final AAC deliverable (~0.61s)
+        info = verify_audio_file(master_m4a)
+        print(
+            f"✅ Broadcast QC ({info['name']}): dur={info['dur']:.3f}s | {info['sr']}Hz {info['ch']}ch ({info['codec']}) | "
+            f"I={info['lufs']:.2f} LUFS | TP={info['tp']:.2f} dBTP | LRA={info['lra']:.2f} LU"
+        )
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
     return 0

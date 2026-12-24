@@ -1,19 +1,20 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Luxury Parody TVC Studio v2.0.0 — Pure-Stdlib 25fps Production Asset Compiler
+Luxury Parody TVC Studio v3.0.0 — Pure-Stdlib 25fps Production Asset Compiler
 Compiles a validated `spec.json` into 5 industrial deliverables:
   1. 01_director_storyboard.md
   2. 02_aigc_prompts_pack.md
   3. 03_director_narration.srt
   4. 04_luxury_slogan_cards.srt
-  5. timeline_25fps.json (v2.0 unified schema)
+  5. timeline_25fps.json (v3.0 unified SSOT schema)
 
 Zero third-party pip dependencies (Python 3 standard library only).
 """
 
 import argparse
 import copy
+import datetime as dt
 import json
 import math
 import os
@@ -23,14 +24,34 @@ import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
-VERSION = "2.0.0"
-FPS = 25
-WIDTH = 1920
-HEIGHT = 1080
+SCRIPT_DIR = Path(__file__).resolve().parent
+SKILL_ROOT = SCRIPT_DIR.parent
+if str(SKILL_ROOT) not in sys.path:
+    sys.path.insert(0, str(SKILL_ROOT))
 
-# Flexible Duration Gate (v2.0 golden target: 145–175s, default gate: 120–180s)
-DEFAULT_MIN_DURATION_SEC = 120.0
-DEFAULT_MAX_DURATION_SEC = 180.0
+from engine import (  # noqa: E402
+    ARCHETYPE_PROFILES as ARCHETYPE_PRESETS,
+    B_TRACK_PAUSE_DIRECTIVE_RE,
+    CAVIAR_CLICHE_PATTERNS,
+    DEFAULT_MAX_DURATION_SEC,
+    DEFAULT_MIN_DURATION_SEC,
+    FPS,
+    HEIGHT,
+    TRANSITION_PALETTES as TRANSITION_PRESETS,
+    VALID_NAMING_ALGORITHMS,
+    VERSION,
+    WIDTH,
+    detect_is_caviar_topic as is_caviar_related_spec,
+    detect_is_french_caviar_topic as is_french_caviar_spec,
+    discover_registry_path,
+    format_luxury_card_text,
+    match_polyphones,
+    sanitize_prompt as prompt_sanitizer,
+    scan_competitor_brands,
+    scan_positive_cliches,
+    strip_negative_clauses as _strip_negative_clauses,
+    strip_trailing_punct,
+)
 
 # Empirical TTS Duration Budgeter constants (RC-2)
 EST_RATE_A_CJK = 4.10       # Track A director VO: ~4.10 CJK chars/sec
@@ -41,158 +62,9 @@ PAD_B_SEC = 0.40
 PAD_HYBRID_SEC = 0.48
 PAD_ENDCARD_SEC = 1.10
 
-# 8 Valid Aesthetic Archetypes (v2.0 Shared Data Contract)
-ARCHETYPE_PRESETS: Dict[str, Dict[str, str]] = {
-    "western_haute_couture": {
-        "label": "① 西式先锋高定 / 马术皮具旷野大片 (Hermès / CHANEL / Balenciaga 母版)",
-        "voice_a": "王左式松弛冷面吐槽男中音（1.0x 近场干声，笑点词前微顿 0.3s，BGM 闪避 -7.5dB）",
-        "voice_b": "顶奢预告片沧桑颗粒感男低音（0.72x + Large Hall Reverb）或法式慵懒贴耳气声女声耳语",
-        "card_style": "画面几何正中纯白细体无衬线（Tracking +350，零标点全角大空格断句）+ Didone罗马衬线/Futura粗黑大写Logo",
-        "lut_note": "Kodak Portra 400 / Vision3 500T 青绿荒原与勃艮第酒红低饱和胶片 LUT",
-        "default_transition_preset": "noir_jcut",
-    },
-    "atelier_sculpture_design": {
-        "label": "② 工坊溯源 / 现代雕塑家居存在主义大片 (Cartier / Cassina / Gucci 柱廊母版)",
-        "voice_a": "王左式冷面导演监视器拆解男声（1.0x 干声清晰靠前，偶带戏谑反差语气）",
-        "voice_b": "卡地亚/劳力士御用磁性中文男低音炮（0.70x 重混响，纯中文翻译腔反驳体，片尾庄严顿读中文土名）",
-        "card_style": "画面正中纯白雅致细黑体（Tracking +320，无标点）+ 片尾2/3冷灰留白区叠印 Didot 罗马大写拼音缩写双层字标",
-        "lut_note": "上半场爱马仕焦糖暖橙暗角影棚影调 + 下半场古典石柱骑楼暖金斜阳胶片 LUT",
-        "default_transition_preset": "horology_iris",
-    },
-    "michelin_caviar_terroir": {
-        "label": "③ 米其林三星 Fine Dining / 风土料理与沙龙美学大片 (Chef's Table / Petrossian 母版)",
-        "voice_a": "纪录片级醇厚冷静男中低音（1.0x 近场干声，一本正经念出荒诞美食吐槽）",
-        "voice_b": "低半个八度史诗预告片大混响男低音 + 片尾落版切换纯正欧陆/外语男低音念白",
-        "card_style": "画面几何正中纤细高奢纯白无衬线体（Tracking +400，全角空格断句）+ 纯黑虚空香槟金容器 45° 扫光落版",
-        "lut_note": "Chiaroscuro 顶侧硬光纯暗微距影调 + 清水混凝土冷灰与高山草甸翠绿高反差电影 LUT",
-        "default_transition_preset": "liquid_refraction",
-    },
-    "chinese_imperial_liquor": {
-        "label": "④ 中式政商高端名酒 / 山河岁月国礼大片 (央视茅台 / 洋河政商 TVC 母版)",
-        "voice_a": "自然松弛带冷幽默吐槽感的导演干声旁白（1.0x 中频饱满，一针见血拆解酒局套路）",
-        "voice_b": "三十年窖藏级央视白酒配音腔（0.70x 极慢浑厚男低音，强胸腔共鸣与大厅混响，“吐字有挂杯感”）",
-        "card_style": "黄金分割位/正中烫金渐变思源宋体双行对联（#F7E29E→#C99B3B）+ 中式古典回纹线 + 阳文篆刻朱砂红印 + 黑金山水负空间Logo",
-        "lut_note": "暗墨绿丝绒汉玉柔光 + 喀斯特暖金云海 + 古窖丁达尔琥珀体积光电影 LUT",
-        "default_transition_preset": "lacquer_seal",
-    },
-    "haute_horology_engineering": {
-        "label": "⑤ 瑞士高级制表 / 精密机械微距工程大片 (Patek Philippe / Audemars Piguet / Leica 母版)",
-        "voice_a": "冷静克制的日内瓦制表工坊主理人拆解男声（1.0x 近场精准吐字，带一丝黑色幽默反讽）",
-        "voice_b": "百年瑞士制表纪录片深沉大提琴感男低音（0.70x 精密厅堂混响，字字如擒纵落榫）",
-        "card_style": "画面正中象牙白极细无衬线体（Tracking +340，零标点全角空格断句）+ 拉丝黄铜细线与 Didot 罗马大写落版",
-        "lut_note": "日内瓦北窗冷银蓝宝石反光 + 深胡桃木与拉丝黄铜 3500K 暖金掠射胶片 LUT",
-        "default_transition_preset": "horology_iris",
-    },
-    "renaissance_apothecary_alchemy": {
-        "label": "⑥ 文艺复兴炼金药房 / 植物蒸馏与星盘手稿大片 (Aesop / Santa Maria Novella / Officine Universelle Buly 母版)",
-        "voice_a": "博学毒舌的欧洲博物学策展人旁白（1.0x 温和带讽刺，把街边工艺翻译成炼金术手稿）",
-        "voice_b": "哥特修道院图书馆低沉沙哑男低音（0.68x 教堂穹顶长混响，慢速顿读草本与年份铭文）",
-        "card_style": "羊皮纸暖象牙白古典衬线体（Tracking +360，无标点）+ 铜版星盘细线框与拉丁年份徽记落版",
-        "lut_note": "伦勃朗琥珀药瓶明暗法 + 深橄榄墨绿与铜锈暖棕低饱和电影胶片 LUT",
-        "default_transition_preset": "astrolabe_ink",
-    },
-    "sothebys_auction_archive": {
-        "label": "⑦ 苏富比顶拍档案 / 博物馆孤品鉴藏大片 (Sotheby's / Christie's / Louvre Archive 母版)",
-        "voice_a": "冷峻克制的拍卖行资深图录专家旁白（1.0x 冷静报价口吻，把廉价日用品讲成拍场孤品）",
-        "voice_b": "美术馆策展纪录片深沉庄重男低音（0.70x 展厅混响，落锤般克制念出藏品编号与真名）",
-        "card_style": "极简冷白博物馆图录无衬线体（Tracking +380，全角空格断句）+ 拍卖图录极细分割线与编号落版",
-        "lut_note": "美术馆聚光灯高反差冷炭灰 + 金属高光锐利反差 Kodak Double-X / Vision3 500T LUT",
-        "default_transition_preset": "brushed_blade",
-    },
-    "oriental_scholar_ceremony": {
-        "label": "⑧ 东方文人雅集 / 宋明器物与茶道大漆大片 (故宫文创 / 京都百年老铺 / 宋瓷漆器美学母版)",
-        "voice_a": "温润而带冷面幽默的当代文人导演干声（1.0x 咬字清朗，一本正经解构中式仪式感）",
-        "voice_b": "清雅沉厚古琴伴奏级中文男低音（0.72x 厅堂余韵，古雅停顿收束至器物俗名）",
-        "card_style": "月白/淡金细宋体双行留白字卡（Tracking +320，无标点）+ 极简大漆朱砂方印与书法风留白落版",
-        "lut_note": "天青汝窑柔光 + 黑曜大漆温润高光与宣纸暖灰低饱和东方电影 LUT",
-        "default_transition_preset": "lacquer_seal",
-    },
-}
-
-# 7 Valid Sprocket-Free Transition Presets (v2.0 Shared Data Contract)
-TRANSITION_PRESETS: Dict[str, Dict[str, Any]] = {
-    "noir_jcut": {
-        "preset": "noir_jcut",
-        "frames": 10,
-        "primary_hex": "#18181A",
-        "secondary_hex": "#0B0B0D",
-        "flash_hex": "#F2EDE4",
-        "description": "10帧(0.40s)暗黑光学淡入黑曜石 + 暖象牙白极细地平线光脉无缝揭幕",
-        "foley_sfx": "极低频空气呼吸衰落与柔和 J-cut 空间过渡声",
-    },
-    "horology_iris": {
-        "preset": "horology_iris",
-        "frames": 14,
-        "primary_hex": "#C89B54",
-        "secondary_hex": "#2B1D12",
-        "flash_hex": "#E6F0F5",
-        "description": "14帧(0.56s)12叶片瑞士精密机械光圈闭合再启 + 拉丝黄铜倒角刃光与蓝宝石中心星芒",
-        "foley_sfx": "瑞士精密机械光圈叶片咔嗒闭合与蓝宝石微鸣",
-    },
-    "astrolabe_ink": {
-        "preset": "astrolabe_ink",
-        "frames": 14,
-        "primary_hex": "#B8651B",
-        "secondary_hex": "#2E1608",
-        "flash_hex": "#E8C98A",
-        "description": "14帧(0.56s)深琥珀墨晕径向扩散 + 144刻度同心黄铜星盘精密旋切",
-        "foley_sfx": "黄铜星盘齿轮清越微振与深沉墨潮低频涌动",
-    },
-    "liquid_refraction": {
-        "preset": "liquid_refraction",
-        "frames": 14,
-        "primary_hex": "#4A90A4",
-        "secondary_hex": "#0E222A",
-        "flash_hex": "#E4F4F8",
-        "description": "14帧(0.56s)同心焦散水波折射环 + 斜向晶透液体流光扫镜切换",
-        "foley_sfx": "晶透液滴清越泛音与高周波折射掠过声",
-    },
-    "brushed_blade": {
-        "preset": "brushed_blade",
-        "frames": 14,
-        "primary_hex": "#A8B2BC",
-        "secondary_hex": "#1A1E24",
-        "flash_hex": "#F4F7FA",
-        "description": "14帧(0.56s)45°斜向拉丝金属高光刃横扫揭幕切换",
-        "foley_sfx": "45度拉丝冷钢高光刃凌厉掠风扫切声",
-    },
-    "lacquer_seal": {
-        "preset": "lacquer_seal",
-        "frames": 14,
-        "primary_hex": "#9E2A2B",
-        "secondary_hex": "#14090A",
-        "flash_hex": "#E8C98A",
-        "description": "14帧(0.56s)黑曜大漆温润流光 + 朱砂几何印框利落显隐收束",
-        "foley_sfx": "沉厚阻尼朱砂大漆印章落印低鸣",
-    },
-    "seamless_match_cut": {
-        "preset": "seamless_match_cut",
-        "frames": 0,
-        "primary_hex": "#111111",
-        "secondary_hex": "#000000",
-        "flash_hex": "#FFFFFF",
-        "description": "0帧无插页硬切/无缝匹配转场（不插入幕间过渡事件）",
-        "foley_sfx": "极轻空气流无缝穿镜呼啸",
-    },
-}
-
-VALID_NAMING_ALGORITHMS: Set[str] = {
-    "one_letter_hijack",
-    "pinyin_monogram",
-    "phonetic_vessel_hijack",
-    "nickname_negative_space",
-}
-
-# 7 Overused Caviar / French Cliches (RC-4 Anti-Cliche Gate)
-CAVIAR_CLICHE_RULES: List[Tuple[str, re.Pattern]] = [
-    ("黑板岩/黑曜石盘", re.compile(r"黑板岩|黑曜石盘|black\s+slate|obsidian\s+plate", re.IGNORECASE)),
-    ("料理镊", re.compile(r"料理镊|主厨镊|culinary\s+tweezers|plating\s+tweezers", re.IGNORECASE)),
-    ("虎口/37°C", re.compile(r"虎口|37\s*°\s*C|37度|37\s*degrees", re.IGNORECASE)),
-    ("粗野主义/洞穴", re.compile(r"粗野主义|洞穴|brutalist\s+cave|concrete\s+cave", re.IGNORECASE)),
-    ("鱼子酱/caviar", re.compile(r"鱼子酱|\bcaviar\b", re.IGNORECASE)),
-    ("Maison", re.compile(r"\bMaison\b")),
-    ("银发法国老主厨", re.compile(r"银发法国|法国老主厨|silver-haired\s+French\s+chef", re.IGNORECASE)),
-]
+# MC-12 A/B track hard CJK budgets
+MAX_TRACK_A_CJK = 415
+MAX_TRACK_B_CJK = 70
 
 RE_CJK = re.compile(r"[\u4e00-\u9fff]")
 RE_EN_WORD = re.compile(r"[A-Za-z0-9]+(?:'[A-Za-z]+)?")
@@ -233,12 +105,6 @@ def frames_to_srt_ts(frames: int) -> str:
     return f"{hrs:02d}:{mins:02d}:{secs:02d},{ms:03d}"
 
 
-def strip_trailing_punct(text: str) -> str:
-    cleaned = text.strip()
-    cleaned = re.sub(r"[。！？；，、,.!?;:：—…~～]+$", "", cleaned)
-    return cleaned.strip()
-
-
 def count_cjk_chars(text: str) -> int:
     return len(RE_CJK.findall(text or ""))
 
@@ -266,57 +132,6 @@ def estimate_vo_duration_sec(text: str, track: str = "A") -> float:
     rate_cjk = EST_RATE_A_CJK if track.upper() == "A" else EST_RATE_B_CJK
     est = (cjk / rate_cjk) + (en / EST_RATE_EN_WORDS)
     return round(est, 3)
-
-
-def is_caviar_related_spec(spec: Dict[str, Any]) -> bool:
-    parts = [
-        str(spec.get("project_slug", "")),
-        str((spec.get("humble_item") or {}).get("name", "")),
-        str((spec.get("titles") or {}).get("outer_title", "")),
-    ]
-    blob = " ".join(parts).lower()
-    return ("鱼子酱" in blob) or ("caviar" in blob)
-
-
-def is_french_caviar_spec(spec: Dict[str, Any]) -> bool:
-    parts = [
-        str(spec.get("project_slug", "")),
-        str((spec.get("humble_item") or {}).get("name", "")),
-        str((spec.get("titles") or {}).get("outer_title", "")),
-    ]
-    blob = " ".join(parts).lower()
-    return any(k in blob for k in ("鱼子酱", "caviar", "法餐", "法式", "french", "鹅肝", "松露"))
-
-
-def prompt_sanitizer(
-    prompt: str,
-    is_caviar_topic: bool = False,
-    append_negatives: bool = True,
-) -> str:
-    """
-    Strips raw ANCHOR_* placeholder IDs from rendered prompts and appends
-    anti-caviar / generic anti-logo negative guards for non-caviar subjects.
-    """
-    cleaned = RE_ANCHOR_TOKEN.sub("", prompt or "")
-    # Clean up artifacts left by removing inline anchor IDs (e.g. " ,", "  ", empty parens)
-    cleaned = re.sub(r"\(\s*\)|\[\s*\]|（\s*）|【\s*】", "", cleaned)
-    cleaned = re.sub(r"\s+([,.;:!?])", r"\1", cleaned)
-    cleaned = re.sub(r",\s*,+", ", ", cleaned)
-    cleaned = re.sub(r"[ \t]{2,}", " ", cleaned).strip()
-
-    if append_negatives and not is_caviar_topic:
-        guard = "NO caviar eggs, NO black fish roe, NO commercial logos"
-        lower = cleaned.lower()
-        if "no caviar eggs" not in lower or "no black fish roe" not in lower or "no commercial logos" not in lower:
-            missing_parts = []
-            for tok in ("NO caviar eggs", "NO black fish roe", "NO commercial logos"):
-                if tok.lower() not in lower:
-                    missing_parts.append(tok)
-            if missing_parts:
-                suffix = ", ".join(missing_parts)
-                sep = " " if cleaned.endswith(".") else ". "
-                cleaned = f"{cleaned}{sep}{suffix}." if cleaned else f"{guard}."
-    return cleaned
 
 
 def split_director_vo_cues(
@@ -389,25 +204,6 @@ def split_director_vo_cues(
         cues.append((cursor, seg_end, seg))
         cursor = seg_end
     return cues
-
-
-def format_luxury_card_text(raw_card: str, archetype: str) -> str:
-    """
-    Formats luxury card text cleanly for 04_luxury_slogan_cards.srt.
-    Splits ONLY on newline or ' / ' (spaces around slash), preserving '24/7', '1/100', etc.
-    """
-    text = (raw_card or "").strip()
-    if not text:
-        return ""
-    if "\n" in text:
-        lines = [strip_trailing_punct(line) for line in text.splitlines() if line.strip()]
-        return "\n".join(lines)
-    if re.search(r"\s+/\s+", text):
-        lines = [strip_trailing_punct(part) for part in re.split(r"\s+/\s+", text) if part.strip()]
-        if archetype in {"chinese_imperial_liquor", "oriental_scholar_ceremony"}:
-            return "\n".join(lines)
-        return "    ".join(lines)
-    return strip_trailing_punct(text)
 
 
 def resolve_duration_bounds(
@@ -638,8 +434,34 @@ def validate_and_normalize_spec(
     return normalized, compat_notes
 
 
+def _parse_iso_ts(val: Optional[str]) -> Optional[dt.datetime]:
+    if not val:
+        return None
+    s = str(val).strip()
+    if not s:
+        return None
+    try:
+        if s.endswith("Z"):
+            s = s[:-1] + "+00:00"
+        parsed = dt.datetime.fromisoformat(s)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=dt.timezone.utc)
+        return parsed
+    except ValueError:
+        return None
+
+
+def _registry_sort_key(entry: Dict[str, Any]) -> Tuple[str, str]:
+    ts = str(entry.get("created_at") or entry.get("reserved_at") or entry.get("updated_at") or entry.get("date") or "")
+    slug = str(entry.get("project_slug") or entry.get("title") or "")
+    return (ts, slug)
+
+
 def load_registry_entries(registry_path: Optional[Path]) -> Tuple[List[Dict[str, Any]], List[str]]:
-    """Loads recent entries and optional dynamic banned_cliches from tvc_series_registry.json."""
+    """
+    Loads entries (including active non-expired `in_flight` reservations) and dynamic
+    `banned_cliches` from `tvc_series_registry.json`, sorted by ISO-8601 timestamp.
+    """
     if registry_path is None or not registry_path.is_file():
         return [], []
     try:
@@ -649,24 +471,40 @@ def load_registry_entries(registry_path: Optional[Path]) -> Tuple[List[Dict[str,
 
     entries: List[Dict[str, Any]] = []
     dynamic_banned: List[str] = []
+    now_utc = dt.datetime.now(dt.timezone.utc)
+
     if isinstance(data, list):
         entries = [e for e in data if isinstance(e, dict)]
     elif isinstance(data, dict):
         for key in ("projects", "episodes", "entries", "items"):
             val = data.get(key)
             if isinstance(val, list):
-                entries = [e for e in val if isinstance(e, dict)]
+                entries.extend(e for e in val if isinstance(e, dict))
                 break
+        # Include active (non-expired) in_flight reservations from `preflight --reserve`
+        for res in data.get("in_flight") or []:
+            if not isinstance(res, dict):
+                continue
+            exp = _parse_iso_ts(res.get("expires_at"))
+            if exp is not None and exp <= now_utc:
+                continue
+            entries.append(dict(res))
         for bkey in ("banned_cliches", "dynamic_banned_cliches", "cliche_blacklist"):
             bval = data.get(bkey)
             if isinstance(bval, list):
                 dynamic_banned.extend(str(x).strip() for x in bval if str(x).strip())
-    return entries, dynamic_banned
 
+    # Filter out expired entries if marked in_flight inside projects list
+    active_entries: List[Dict[str, Any]] = []
+    for e in entries:
+        if e.get("status") == "in_flight":
+            exp = _parse_iso_ts(e.get("expires_at"))
+            if exp is not None and exp <= now_utc:
+                continue
+        active_entries.append(e)
 
-def _strip_negative_clauses(text: str) -> str:
-    """Removes negative prompt clauses ('NO caviar eggs, ...') before scanning for cliches."""
-    return re.sub(r"\b(?:strictly\s+)?NO\s+[^.;\n]+", "", text or "", flags=re.IGNORECASE)
+    active_entries.sort(key=_registry_sort_key)
+    return active_entries, dynamic_banned
 
 
 def scan_cliches_and_registry(
@@ -675,51 +513,19 @@ def scan_cliches_and_registry(
     registry_path: Optional[Path] = None,
 ) -> Tuple[List[str], List[str]]:
     """
-    RC-4 Anti-Cliche & Series Registry Gate:
-      1. Flags the 7 overused caviar cliches when subject is not caviar/French-specific.
-      2. Checks recent 3 entries in --registry for repeated archetype or naming_algorithm
-         and optional dynamic banned_cliches.
+    RC-4 Anti-Cliche & Series Registry Gate (v3.0 SSOT):
+      1. Calls unified `engine.scan_positive_cliches(spec, compiled_sections)` (excludes metadata,
+         strips uppercase negative clauses only, uses word-bounded `\\bcavern\\b`).
+      2. Checks latest 3 ISO-8601 entries (including active `in_flight` locks) in registry for
+         repeated archetype or naming_algorithm, plus dynamic `banned_cliches`.
     """
-    cliche_hits: List[str] = []
+    cliche_hits: List[str] = [
+        f"{lbl}({detail})" for lbl, detail in scan_positive_cliches(spec, compiled_sections=compiled_sections)
+    ]
     registry_hits: List[str] = []
 
     is_fr_caviar = is_french_caviar_spec(spec)
     brand_vi = spec.get("brand_vi") or {}
-    anchors = spec.get("anchors") or {}
-
-    corpus_parts: List[str] = [
-        str(brand_vi.get("brand_name_cn", "")),
-        str(brand_vi.get("brand_name_en", "")),
-        str(brand_vi.get("closing_slogan", "")),
-        str(brand_vi.get("logo_design", "")),
-        _strip_negative_clauses(str(brand_vi.get("logo_prompt_en", ""))),
-    ]
-    for k in ("prop_anchor", "character_anchor"):
-        anc = anchors.get(k) or {}
-        corpus_parts.append(str(anc.get("name", "")))
-        corpus_parts.append(str(anc.get("visual_lock_rules", "")))
-        corpus_parts.append(_strip_negative_clauses(str(anc.get("prompt_en", ""))))
-    for sa in anchors.get("secondary_anchors") or []:
-        if isinstance(sa, dict):
-            corpus_parts.append(str(sa.get("name", "")))
-            corpus_parts.append(_strip_negative_clauses(str(sa.get("prompt_en", ""))))
-
-    for sec in compiled_sections:
-        for ev in sec["events"]:
-            corpus_parts.append(ev.get("visual_description", ""))
-            corpus_parts.append(ev.get("director_vo", ""))
-            corpus_parts.append(ev.get("luxury_vo", ""))
-            corpus_parts.append(ev.get("luxury_card", ""))
-            corpus_parts.append(_strip_negative_clauses(ev.get("image_prompt_en", "")))
-            corpus_parts.append(_strip_negative_clauses(ev.get("end_frame_prompt_en", "")))
-
-    full_corpus = "\n".join(corpus_parts)
-
-    if not is_fr_caviar:
-        for label, pat in CAVIAR_CLICHE_RULES:
-            matches = pat.findall(full_corpus)
-            if matches:
-                cliche_hits.append(f"{label}×{len(matches)}")
 
     entries, dynamic_banned = load_registry_entries(registry_path)
     if entries:
@@ -729,11 +535,16 @@ def scan_cliches_and_registry(
         cur_arch = str(spec.get("archetype", "")).strip()
         cur_naming = str(brand_vi.get("naming_algorithm", "")).strip()
 
-        rep_arch = [str(e.get("project_slug") or e.get("title") or "?") for e in recent3 if e.get("archetype") == cur_arch]
-        rep_naming = [
-            str(e.get("project_slug") or e.get("title") or "?")
+        rep_arch = [
+            f"{e.get('project_slug') or e.get('title') or '?'}{'[in_flight]' if e.get('status') == 'in_flight' else ''}"
             for e in recent3
-            if (e.get("naming_algorithm") or (e.get("brand_vi") or {}).get("naming_algorithm")) == cur_naming
+            if cur_arch and e.get("archetype") == cur_arch
+        ]
+        rep_naming = [
+            f"{e.get('project_slug') or e.get('title') or '?'}{'[in_flight]' if e.get('status') == 'in_flight' else ''}"
+            for e in recent3
+            if cur_naming
+            and (e.get("naming_algorithm") or (e.get("brand_vi") or {}).get("naming_algorithm")) == cur_naming
         ]
         if rep_arch:
             registry_hits.append(f"近3期重复母版 `{cur_arch}` (冲突项目: {', '.join(rep_arch)})")
@@ -741,6 +552,24 @@ def scan_cliches_and_registry(
             registry_hits.append(f"近3期重复造牌算法 `{cur_naming}` (冲突项目: {', '.join(rep_naming)})")
 
     if dynamic_banned and not is_fr_caviar:
+        corpus_parts: List[str] = [
+            str(brand_vi.get("brand_name_cn", "")),
+            str(brand_vi.get("brand_name_en", "")),
+            str(brand_vi.get("closing_slogan", "")),
+            str(brand_vi.get("logo_design", "")),
+            _strip_negative_clauses(str(brand_vi.get("logo_prompt_en", ""))),
+        ]
+        for sec in compiled_sections:
+            for ev in sec["events"]:
+                corpus_parts.extend([
+                    ev.get("visual_description", ""),
+                    ev.get("director_vo", ""),
+                    ev.get("luxury_vo", ""),
+                    ev.get("luxury_card", ""),
+                    _strip_negative_clauses(ev.get("image_prompt_en", "")),
+                    _strip_negative_clauses(ev.get("end_frame_prompt_en", "")),
+                ])
+        full_corpus = "\n".join(corpus_parts)
         for term in dynamic_banned:
             if term and re.search(re.escape(term), full_corpus, re.IGNORECASE):
                 registry_hits.append(f"命中系列动态黑名单词 `{term}`")
@@ -838,6 +667,10 @@ def compile_timeline(
 
     tts_projected_sec = 0.0
     total_cjk_chars = 0
+    track_a_cjk_chars = 0
+    track_b_cjk_chars = 0
+    b_pause_hits: List[str] = []
+    all_vo_texts: List[str] = []
     s01_cjk_chars = 0
     s01_est_sec = 0.0
 
@@ -892,7 +725,17 @@ def compile_timeline(
 
             est_a = estimate_vo_duration_sec(d_vo, track="A")
             est_b = estimate_vo_duration_sec(l_vo, track="B")
-            total_cjk_chars += count_cjk_chars(d_vo) + count_cjk_chars(l_vo)
+            cjk_a_shot = count_cjk_chars(d_vo)
+            cjk_b_shot = count_cjk_chars(l_vo)
+            track_a_cjk_chars += cjk_a_shot
+            track_b_cjk_chars += cjk_b_shot
+            total_cjk_chars += cjk_a_shot + cjk_b_shot
+            if d_vo:
+                all_vo_texts.append(d_vo)
+            if l_vo:
+                all_vo_texts.append(l_vo)
+                if B_TRACK_PAUSE_DIRECTIVE_RE.search(l_vo):
+                    b_pause_hits.append(sid)
 
             # Project TTS duration per shot (RC-2)
             if mode == "director":
@@ -1018,7 +861,20 @@ def compile_timeline(
             else:
                 end_image_rel = None
 
-            image_rel = str(shot.get("image_rel") or f"assets/frames/{sid}.jpg").strip()
+            explicit_image_rel = str(shot.get("image_rel") or "").strip()
+            if is_endcard and not endcard_has_baked_slogan:
+                if not explicit_image_rel:
+                    image_rel = f"assets/frames/{sid}.jpg"
+                    bg_image_rel: Optional[str] = f"assets/frames/{sid}_bg.jpg"
+                elif explicit_image_rel.endswith("_bg.jpg"):
+                    image_rel = f"assets/frames/{sid}.jpg"
+                    bg_image_rel = explicit_image_rel
+                else:
+                    image_rel = explicit_image_rel
+                    bg_image_rel = str(shot.get("bg_image_rel") or f"assets/frames/{sid}_bg.jpg").strip()
+            else:
+                image_rel = explicit_image_rel or f"assets/frames/{sid}.jpg"
+                bg_image_rel = str(shot.get("bg_image_rel") or "").strip() or None
             clip_rel = shot.get("clip_rel") or None
             clip_frames_dir_rel = shot.get("clip_frames_dir_rel") or None
 
@@ -1053,6 +909,7 @@ def compile_timeline(
                 "duration_sec": exact_sec,
                 "end_sec": round(s_end / FPS, 3),
                 "image_rel": image_rel,
+                "bg_image_rel": bg_image_rel,
                 "end_image_rel": end_image_rel,
                 "clip_rel": clip_rel,
                 "clip_frames_dir_rel": clip_frames_dir_rel,
@@ -1102,6 +959,7 @@ def compile_timeline(
                     "duration_sec": ev_compiled["duration_sec"],
                     "end_sec": ev_compiled["end_sec"],
                     "image_rel": ev_compiled["image_rel"],
+                    "bg_image_rel": ev_compiled["bg_image_rel"],
                     "end_image_rel": ev_compiled["end_image_rel"],
                     "clip_rel": ev_compiled["clip_rel"],
                     "clip_frames_dir_rel": ev_compiled["clip_frames_dir_rel"],
@@ -1364,7 +1222,7 @@ def compile_timeline(
         "请在 `character_anchor` 中写明 `bare wrists, NO watch, NO jewelry` 及真实皮肤毛孔/35mm胶片质感词。",
     )
 
-    # Prop Geometry Lock gate (RC-5)
+    # Prop Geometry Lock gate (RC-5) — v3.0 fix: prop_shots_total == 0 MUST FAIL when prop_anchor exists!
     if compat_v1 and not mandatory_tokens:
         record_check(
             "道具几何锁死词覆盖率 (RC-5)",
@@ -1374,22 +1232,21 @@ def compile_timeline(
             "",
         )
     else:
-        cov_pct = (prop_shots_passed / max(1, prop_shots_total)) * 100.0 if prop_shots_total > 0 else 100.0
-        prop_ok = bool(mandatory_tokens) and (prop_shots_total == 0 or cov_pct >= 90.0)
-        actual_prop = (
-            "未配置 mandatory_geometry_tokens"
-            if not mandatory_tokens
-            else f"{prop_shots_passed}/{prop_shots_total} ({cov_pct:.1f}%)"
-        )
-        advice_prop = (
-            "请在 `anchors.prop_anchor.mandatory_geometry_tokens` 中定义核心几何约束词并复现到 >=90% 的道具镜头！"
-            if not mandatory_tokens
-            else f"以下道具镜缺少几何锁死词: {', '.join(prop_shots_failed_ids[:6])}（或对变形镜显式标 allow_prop_metamorphosis: true）。"
-        )
+        cov_pct = (prop_shots_passed / max(1, prop_shots_total)) * 100.0 if prop_shots_total > 0 else 0.0
+        prop_ok = bool(mandatory_tokens) and (prop_shots_total > 0) and (cov_pct >= 90.0)
+        if not mandatory_tokens:
+            actual_prop = "未配置 mandatory_geometry_tokens"
+            advice_prop = "请在 `anchors.prop_anchor.mandatory_geometry_tokens` 中定义核心几何约束词并复现到 >=90% 的道具镜头！"
+        elif prop_shots_total == 0:
+            actual_prop = f"0 个镜头引用 {prop_id}"
+            advice_prop = f"已声明主道具锚点 `{prop_id}` 但正片无任何镜头引用它（或全部被标记变体），请至少在核心道具镜 `anchor_refs` 中绑定 `{prop_id}`！"
+        else:
+            actual_prop = f"{prop_shots_passed}/{prop_shots_total} ({cov_pct:.1f}%)"
+            advice_prop = f"以下道具镜缺少几何锁死词: {', '.join(prop_shots_failed_ids[:6])}（或对变形镜显式标 allow_prop_metamorphosis: true）。"
         record_check(
             "道具几何锁死词覆盖率 (RC-5)",
             actual_prop,
-            ">=90% 道具镜命中 >=2 词 (或>=50%)",
+            ">=90% 道具镜命中 >=2 词且引用数 >0",
             prop_ok,
             advice_prop,
         )
@@ -1406,6 +1263,52 @@ def compile_timeline(
         fail_severity="WARN" if compat_v1 else "FAIL",
     )
 
+    # MC-12: Competitor retail/luxury brand lint in AIGC prompts (E-A2)
+    comp_hits = scan_competitor_brands(spec, compiled_sections=compiled_sections)
+    record_check(
+        "提示词竞品品牌词禁令 (MC-12)",
+        "0 命中" if not comp_hits else f"命中: {', '.join(f'{b}@{f}' for b, f in comp_hits[:5])}",
+        "0 真实商业/顶奢竞品品牌词",
+        len(comp_hits) == 0 or compat_v1,
+        "AIGC 提示词严禁出现真实商业/顶奢品牌名（含负向词），统一改用泛化 `NO commercial logos, NO brand text`。",
+        fail_severity="WARN" if compat_v1 else "FAIL",
+    )
+
+    # MC-12: Track A <= 415 / Track B <= 70 CJK budget & B-track pause directive ban
+    ab_budget_ok = (track_a_cjk_chars <= MAX_TRACK_A_CJK) and (track_b_cjk_chars <= MAX_TRACK_B_CJK)
+    record_check(
+        "A/B 双轨汉字字数上限 (MC-12)",
+        f"A={track_a_cjk_chars}字 / B={track_b_cjk_chars}字",
+        f"A<={MAX_TRACK_A_CJK}字 且 B<={MAX_TRACK_B_CJK}字",
+        ab_budget_ok or compat_v1,
+        f"请精简超限轨台词（A 轨 <= {MAX_TRACK_A_CJK} 汉字、B 轨 <= {MAX_TRACK_B_CJK} 汉字），防 TTS 拖爆 180s 红线。",
+        fail_severity="WARN" if compat_v1 else "FAIL",
+    )
+
+    record_check(
+        "B 轨禁塞停顿舞台指令 (MC-12)",
+        "0 违规" if not b_pause_hits else f"命中停顿词: {', '.join(b_pause_hits[:6])}",
+        "B 轨 luxury_vo 0 停顿舞台指令",
+        len(b_pause_hits) == 0 or compat_v1,
+        "禁止在 B 轨 `luxury_vo` 中写入 `(停顿2秒)`/`[沉默]` 等指令词导致配音时长膨胀。",
+        fail_severity="WARN" if compat_v1 else "FAIL",
+    )
+
+    # MC-12: Optional Bilibili release title length (35-55 chars when explicitly provided in spec.titles)
+    bili_title = str(titles.get("bilibili_title") or titles.get("release_title") or "").strip()
+    if bili_title:
+        bili_len = len(bili_title)
+        record_check(
+            "B 站发布融合标题字数 (MC-12)",
+            f"{bili_len} 字",
+            "35 – 55 字",
+            35 <= bili_len <= 55,
+            "titles.bilibili_title 长度须控制在 35–55 字语义融合规范区间。",
+        )
+
+    # MC-12: Phrase-first POLYPHONE_DICT auto-detection
+    detected_polyphones = [{"term": t, "note": n} for t, n in match_polyphones(all_vo_texts)]
+
     record_check(
         "双轨 SRT 零时间重叠",
         "0 冲突 (100% 互斥清屏)" if not srt_overlaps else f"{len(srt_overlaps)} 处冲突",
@@ -1414,7 +1317,7 @@ def compile_timeline(
         "大片字卡出现时底部解说字幕必须彻底清屏。",
     )
 
-    # Build unified v2.0 `timeline_25fps.json` payload
+    # Build unified v3.0 `timeline_25fps.json` payload (includes full SSOT transition palettes for Swift!)
     transition_pub = {
         "preset": transition_style["preset"],
         "frames": transition_style["frames"],
@@ -1426,7 +1329,7 @@ def compile_timeline(
     cover_hero_rel = str(spec.get("cover_hero_rel") or "assets/frames/COVER_HERO.jpg").strip()
 
     timeline_25fps = {
-        "schema_version": "2.0",
+        "schema_version": "3.0",
         "project_slug": str(spec.get("project_slug") or "luxury_parody_tvc").strip(),
         "archetype": archetype,
         "archetype_label": archetype_label,
@@ -1436,6 +1339,17 @@ def compile_timeline(
         "brand_vi": brand_vi,
         "transition_style": dict(transition_pub),
         "shutter_style": dict(transition_pub),
+        "transition_palettes": {
+            k: {
+                "preset": v["preset"],
+                "frames": int(v["frames"]),
+                "primary_hex": v["primary_hex"],
+                "secondary_hex": v["secondary_hex"],
+                "flash_hex": v["flash_hex"],
+            }
+            for k, v in TRANSITION_PRESETS.items()
+        },
+        "detected_polyphones": detected_polyphones,
         "fps": FPS,
         "width": WIDTH,
         "height": HEIGHT,
@@ -1453,6 +1367,9 @@ def compile_timeline(
         "total_duration_sec": total_duration_sec,
         "tts_projected_sec": tts_projected_sec,
         "total_cjk_chars": total_cjk_chars,
+        "track_a_cjk_chars": track_a_cjk_chars,
+        "track_b_cjk_chars": track_b_cjk_chars,
+        "detected_polyphones": detected_polyphones,
         "s01_cjk_chars": s01_cjk_chars,
         "s01_est_sec": s01_est_sec,
         "total_shots": total_shots,
@@ -2061,11 +1978,12 @@ def _verify_self_test_outputs(result: Dict[str, Any]) -> None:
     for fp in files:
         assert fp.exists() and fp.stat().st_size > 200, f"Deliverable missing or empty: {fp}"
 
-    # Verify timeline_25fps.json v2 schema
+    # Verify timeline_25fps.json v3 schema
     tl_json = json.loads(files[4].read_text(encoding="utf-8"))
-    assert tl_json["schema_version"] == "2.0"
+    assert tl_json["schema_version"] == "3.0"
     assert tl_json["transition_style"]["preset"] == "horology_iris"
     assert tl_json["shutter_style"]["preset"] == "horology_iris"
+    assert "horology_iris" in tl_json["transition_palettes"]
     assert tl_json["duration_bounds_sec"] == {"min": 120.0, "max": 180.0}
     shot_events = [e for e in tl_json["events"] if e["event_type"] == "shot"]
     shutter_events = [e for e in tl_json["events"] if e["event_type"] == "shutter"]
@@ -2073,6 +1991,8 @@ def _verify_self_test_outputs(result: Dict[str, Any]) -> None:
     assert len(shutter_events) == 4
     assert shot_events[-1]["is_endcard"] is True
     assert shot_events[-1]["endcard_has_baked_slogan"] is False
+    assert shot_events[-1]["image_rel"] == "assets/frames/S35.jpg"
+    assert shot_events[-1]["bg_image_rel"] == "assets/frames/S35_bg.jpg"
     assert shot_events[-1]["luxury_card_cue"]["suppress_visual_overlay"] is False
     s08 = next(e for e in shot_events if e["shot_id"] == "S08")
     assert s08["end_image_rel"] == "assets/frames/S08_end.jpg"
@@ -2200,7 +2120,7 @@ def run_self_test(custom_out_dir: Optional[str] = None) -> int:
         f"   • Shots & Trans  : {tl['total_shots']} shots + {tl['shutter_count']} × {ts['frames']}f `{ts['preset']}`\n"
         f"   • Overall ASL    : {tl['overall_asl']:.2f}s/shot (Target: [2.20s, 6.00s])\n"
         f"   • Dual-Track Mix : Director {tl['director_ratio_pct']:.1f}% vs Luxury {tl['luxury_ratio_pct']:.1f}% (Target: [10%, 35%])\n"
-        f"   • Deliverables   : 5 files (including timeline_25fps.json v2.0)\n"
+        f"   • Deliverables   : 5 files (including timeline_25fps.json v3.0)\n"
         f"   • SRT Cues       : {len(tl['director_srt_cues'])} director cues / {len(tl['luxury_srt_cues'])} luxury card cues (0ms overlap)"
     )
     return 0
@@ -2218,7 +2138,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--compat-v1", action="store_true", help="Enable v1.0 legacy spec compatibility (maps legacy shutter presets to noir_jcut and relaxes v2-only strict gates)")
     parser.add_argument("--min-duration-sec", type=float, default=None, help="Override minimum total duration gate in seconds (default 120.0)")
     parser.add_argument("--max-duration-sec", type=float, default=None, help="Override maximum total duration gate in seconds (default 180.0)")
-    parser.add_argument("--registry", type=str, default=None, help="Optional path to tvc_series_registry.json for RC-4 anti-cliche & recent-3 repetition check")
+    parser.add_argument("--registry", type=str, default=None, help="Optional path to tvc_series_registry.json (auto-discovered via discover_registry_path if omitted)")
+    parser.add_argument("--no-registry", action="store_true", help="Disable automatic series registry lookup")
+    parser.add_argument("--format", choices=("compact", "json", "verbose"), default="compact", help="Output format (default: compact)")
     args = parser.parse_args(argv)
 
     if args.self_test:
@@ -2238,12 +2160,19 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"❌ JSON 语法解析失败 ({spec_path}): {exc}", file=sys.stderr)
         return 1
 
-    reg_path = Path(args.registry) if args.registry else None
+    out_dir_path = Path(args.out_dir)
+    if args.no_registry:
+        reg_path: Optional[Path] = None
+    elif args.registry:
+        reg_path = Path(args.registry)
+    else:
+        cand = discover_registry_path(out_dir_path)
+        reg_path = cand if cand.is_file() else None
 
     try:
         result = compile_package(
             spec_data,
-            Path(args.out_dir),
+            out_dir_path,
             compat_v1=args.compat_v1,
             min_duration_sec=args.min_duration_sec,
             max_duration_sec=args.max_duration_sec,
@@ -2255,12 +2184,54 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     tl = result["timeline"]
     ts = tl["transition_style"]
+    failed_strict = bool(tl["warnings"] and args.strict and not args.compat_v1 and tl["hard_failures"])
+
+    if args.format == "json":
+        print(
+            json.dumps(
+                {
+                    "version": VERSION,
+                    "status": "FAIL" if failed_strict else ("WARN" if tl["warnings"] else "PASS"),
+                    "out_dir": result["out_dir"],
+                    "files": [os.path.basename(f) for f in result["files"]],
+                    "total_duration_sec": tl["total_duration_sec"],
+                    "tts_projected_sec": tl["tts_projected_sec"],
+                    "total_shots": tl["total_shots"],
+                    "track_a_cjk": tl["track_a_cjk_chars"],
+                    "track_b_cjk": tl["track_b_cjk_chars"],
+                    "detected_polyphones_count": len(tl["detected_polyphones"]),
+                    "hard_failures": tl["hard_failures"],
+                    "warnings": tl["warnings"],
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return 3 if failed_strict else 0
+
+    if args.format == "compact":
+        slug = spec_data.get("project_slug") or out_dir_path.name
+        if not tl["warnings"]:
+            print(
+                f"✅ PASS v{VERSION} | {slug} | {tl['total_duration_sec']:.2f}s ({tl['total_shots']}镜+{tl['shutter_count']}×{ts['preset']}) | "
+                f"TTS {tl['tts_projected_sec']:.1f}s (A={tl['track_a_cjk_chars']}/B={tl['track_b_cjk_chars']}) | {len(tl['checks'])}/{len(tl['checks'])} checks"
+            )
+            print(f"   out={result['out_dir']} | files={','.join(os.path.basename(f) for f in result['files'])}")
+            return 0
+        for chk in tl["hard_failures"]:
+            print(f"[FAIL] {chk['metric']} ({chk['actual']} vs {chk['target']}) -> Fix: {chk['advice']}", file=sys.stderr)
+        if failed_strict:
+            print(f"❌ --strict 门禁阻断: {len(tl['hard_failures'])} 项未通过 (exit 3)", file=sys.stderr)
+            return 3
+        print(f"⚠️ WARN v{VERSION} | {slug} | {len(tl['warnings'])} warning(s) -> {result['out_dir']}")
+        return 0
+
     print(f"✅ 编译完成 (v{VERSION})！输出目录: {result['out_dir']}")
     for fpath in result["files"]:
         print(f"   • {os.path.basename(fpath)}")
     print(
         f"📊 时间轴摘要: 总时长 {tl['total_duration_sec']:.2f}s ({tl['total_frames']}f @ 25fps) | "
-        f"TTS预估 {tl['tts_projected_sec']:.2f}s ({tl['total_cjk_chars']}字) | "
+        f"TTS预估 {tl['tts_projected_sec']:.2f}s (A={tl['track_a_cjk_chars']}/B={tl['track_b_cjk_chars']}字) | "
         f"{tl['total_shots']} 镜 + {tl['shutter_count']} 次 `{ts['preset']}` ({ts['frames']}f) | "
         f"ASL {tl['overall_asl']:.2f}s | 大片态占比 {tl['luxury_ratio_pct']:.1f}%"
     )
@@ -2268,14 +2239,14 @@ def main(argv: Optional[List[str]] = None) -> int:
         print("⚠️ 发现以下红线/兼容告警:")
         for w in tl["warnings"]:
             print(f"   - {w}")
-        if args.strict and not args.compat_v1 and tl["hard_failures"]:
+        if failed_strict:
             print(
                 f"❌ --strict 门禁阻断：存在 {len(tl['hard_failures'])} 项未通过核心红线（退出码 3）。",
                 file=sys.stderr,
             )
             return 3
     else:
-        print(f"🟢 全部 {len(tl['checks'])} 项 v2.0 节拍、语速、几何锁、反套话与双轨互斥指标均 PASS！")
+        print(f"🟢 全部 {len(tl['checks'])} 项 v{VERSION} 节拍、语速、几何锁、反套话与双轨互斥指标均 PASS！")
     return 0
 
 

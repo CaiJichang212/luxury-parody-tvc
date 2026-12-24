@@ -6,7 +6,7 @@ import ImageIO
 import UniformTypeIdentifiers
 
 // ============================================================================
-// Luxury Parody TVC Studio v2.0.0 — Unified CoreGraphics Cinema Render Engine
+// Luxury Parody TVC Studio v3.0.0 — Unified CoreGraphics Cinema Render Engine
 // Modes:
 //   --all <workers>
 //   --chunk <startF> <endF> <outMp4>
@@ -101,6 +101,7 @@ struct TimelineEvent: Codable {
     let duration_sec: Double
     let end_sec: Double
     let image_rel: String?
+    let bg_image_rel: String?
     let end_image_rel: String?
     let clip_rel: String?
     let clip_frames_dir_rel: String?
@@ -123,6 +124,7 @@ struct TimelineSpec: Codable {
     let brand_vi: BrandVISpec?
     let transition_style: TransitionStyleSpec?
     let shutter_style: TransitionStyleSpec?
+    let transition_palettes: [String: TransitionStyleSpec]?
     let cover_config: CoverConfig?
     let cover_hero_rel: String?
     let fps: Int?
@@ -142,6 +144,7 @@ struct SpecFileDoc: Codable {
     let brand_vi: BrandVISpec?
     let transition_style: TransitionStyleSpec?
     let shutter_style: TransitionStyleSpec?
+    let transition_palettes: [String: TransitionStyleSpec]?
     let cover_config: CoverConfig?
     let cover_hero_rel: String?
 }
@@ -187,57 +190,34 @@ struct TransitionPalette {
     let obsidian: RGBA
     let veil: RGBA
 
-    static func resolve(primaryHex: String?, secondaryHex: String?, flashHex: String?, preset: String) -> TransitionPalette {
-        let defaults: (RGBA, RGBA, RGBA) = {
+    static func resolve(
+        primaryHex: String?,
+        secondaryHex: String?,
+        flashHex: String?,
+        preset: String,
+        paletteTable: [String: TransitionStyleSpec]? = nil
+    ) -> TransitionPalette {
+        // Consume SSOT palette table from timeline_25fps.json first (eliminates 5th SSOT divergence)
+        let tableEntry = paletteTable?[preset]
+        let ssotHex: (String, String, String) = {
             switch preset {
-            case "noir_jcut":
-                return (
-                    RGBA(r: 0.88, g: 0.84, b: 0.76, a: 1.0),
-                    RGBA(r: 0.14, g: 0.13, b: 0.15, a: 1.0),
-                    RGBA(r: 0.98, g: 0.96, b: 0.91, a: 1.0)
-                )
-            case "horology_iris":
-                return (
-                    RGBA(r: 0.83, g: 0.65, b: 0.34, a: 1.0),
-                    RGBA(r: 0.28, g: 0.21, b: 0.12, a: 1.0),
-                    RGBA(r: 0.82, g: 0.91, b: 0.98, a: 1.0)
-                )
-            case "astrolabe_ink":
-                return (
-                    RGBA(r: 0.72, g: 0.40, b: 0.11, a: 1.0),
-                    RGBA(r: 0.29, g: 0.13, b: 0.03, a: 1.0),
-                    RGBA(r: 0.91, g: 0.79, b: 0.54, a: 1.0)
-                )
-            case "liquid_refraction":
-                return (
-                    RGBA(r: 0.86, g: 0.58, b: 0.22, a: 1.0),
-                    RGBA(r: 0.14, g: 0.26, b: 0.34, a: 1.0),
-                    RGBA(r: 0.96, g: 0.92, b: 0.80, a: 1.0)
-                )
-            case "brushed_blade":
-                return (
-                    RGBA(r: 0.82, g: 0.84, b: 0.88, a: 1.0),
-                    RGBA(r: 0.22, g: 0.24, b: 0.28, a: 1.0),
-                    RGBA(r: 0.98, g: 0.95, b: 0.86, a: 1.0)
-                )
-            case "lacquer_seal":
-                return (
-                    RGBA(r: 0.74, g: 0.18, b: 0.13, a: 1.0),
-                    RGBA(r: 0.24, g: 0.05, b: 0.04, a: 1.0),
-                    RGBA(r: 0.94, g: 0.80, b: 0.50, a: 1.0)
-                )
-            default: // seamless_match_cut
-                return (
-                    RGBA(r: 0.84, g: 0.72, b: 0.52, a: 1.0),
-                    RGBA(r: 0.24, g: 0.20, b: 0.16, a: 1.0),
-                    RGBA(r: 0.97, g: 0.93, b: 0.84, a: 1.0)
-                )
+            case "noir_jcut":          return ("#C8A96E", "#181614", "#F4EFE6")
+            case "horology_iris":      return ("#D4883A", "#5A3312", "#E6F0F5")
+            case "astrolabe_ink":      return ("#C99B3B", "#1F160E", "#F2E4C6")
+            case "liquid_refraction":  return ("#4EA8A0", "#0D2624", "#E8F6F5")
+            case "brushed_blade":      return ("#C0B8A8", "#22201E", "#FFFFFF")
+            case "lacquer_seal":       return ("#B5382A", "#1B0E0D", "#E8C680")
+            default:                   return ("#D0C8BC", "#141414", "#FAF8F5")
             }
         }()
 
-        let p = RGBA.fromHex(primaryHex, fallback: defaults.0)
-        let s = RGBA.fromHex(secondaryHex, fallback: defaults.1)
-        let f = RGBA.fromHex(flashHex, fallback: defaults.2)
+        let fbP = RGBA.fromHex(tableEntry?.primary_hex ?? ssotHex.0, fallback: RGBA(r: 0.78, g: 0.66, b: 0.43, a: 1.0))
+        let fbS = RGBA.fromHex(tableEntry?.secondary_hex ?? ssotHex.1, fallback: RGBA(r: 0.10, g: 0.09, b: 0.08, a: 1.0))
+        let fbF = RGBA.fromHex(tableEntry?.flash_hex ?? ssotHex.2, fallback: RGBA(r: 0.96, g: 0.94, b: 0.90, a: 1.0))
+
+        let p = RGBA.fromHex(primaryHex, fallback: fbP)
+        let s = RGBA.fromHex(secondaryHex, fallback: fbS)
+        let f = RGBA.fromHex(flashHex, fallback: fbF)
         return TransitionPalette(
             primary: p,
             secondary: s,
@@ -430,14 +410,28 @@ func ensureParentDir(_ path: String) {
     }
 }
 
-func loadOptionalCGImage(_ path: String) -> CGImage? {
+func loadOptionalCGImage(_ path: String, maxPixelSize: Int = 2200) -> CGImage? {
     guard FileManager.default.fileExists(atPath: path) else { return nil }
     let url = URL(fileURLWithPath: path) as CFURL
-    guard let src = CGImageSourceCreateWithURL(url, nil),
-          let img = CGImageSourceCreateImageAtIndex(src, 0, nil) else {
-        return nil
+    guard let src = CGImageSourceCreateWithURL(url, nil) else { return nil }
+    // Pre-downsample huge 4K+ source frames once at load time (preserves full 1080p + 1.15x Ken Burns sharpness)
+    if maxPixelSize > 0,
+       let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
+       let pw = props[kCGImagePropertyPixelWidth] as? Int,
+       let ph = props[kCGImagePropertyPixelHeight] as? Int,
+       max(pw, ph) > maxPixelSize + 200 {
+        let thumbOpts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize
+        ]
+        if let thumb = CGImageSourceCreateThumbnailAtIndex(src, 0, thumbOpts as CFDictionary) {
+            return thumb
+        }
     }
-    return img
+    let opts: [CFString: Any] = [kCGImageSourceShouldCacheImmediately: true]
+    return CGImageSourceCreateImageAtIndex(src, 0, opts as CFDictionary)
 }
 
 func saveJPEG(_ image: CGImage, to path: String, quality: CGFloat = 0.95) {
@@ -526,7 +520,11 @@ final class TVCRenderEngine {
 
     var imageCache: [String: CGImage] = [:]
     var clipFrameDirCache: [String: [String]] = [:]
-    let grainTile: CGImage?
+    var hasAnyClipFrames: Bool = false
+    var subtitleStripCache: [String: CGImage] = [:]
+    var luxuryCardCache: [String: CGImage] = [:]
+    var endcardSloganCache: [String: CGImage] = [:]
+    lazy var vignetteGrainFrames: [CGImage] = TVCRenderEngine.makePrebakedVignetteGrainFrames(count: 4, width: 1920, height: 1080, cs: cs)
     var frameToEventIdx: [Int] = []
 
     init(projectDir: String, timelineArg: String?, specArg: String?) throws {
@@ -552,7 +550,8 @@ final class TVCRenderEngine {
             primaryHex: ts?.primary_hex,
             secondaryHex: ts?.secondary_hex,
             flashHex: ts?.flash_hex,
-            preset: self.defaultPreset
+            preset: self.defaultPreset,
+            paletteTable: spec.transition_palettes
         )
 
         self.fontColdOpen           = makeFont(["STSongti-SC-Bold", "STSongti-SC-Regular", "PingFangSC-Medium"], size: 46.0)
@@ -576,7 +575,41 @@ final class TVCRenderEngine {
         self.lastShotEventIdx = lastIdx
         self.lastShotId = lastId
 
-        self.grainTile = TVCRenderEngine.makeFilmGrainTile(size: 256, cs: cs)
+        // D5: Pre-scan clip_frames directories once at init (avoids 4,000+ FileManager stat syscalls per render)
+        let fm = FileManager.default
+        for baseRel in ["_tmp_clip_frames", "assets/clip_frames"] {
+            let baseDir = "\(projectDir)/\(baseRel)"
+            if let subdirs = try? fm.contentsOfDirectory(atPath: baseDir) {
+                for sub in subdirs {
+                    let dir = "\(baseDir)/\(sub)"
+                    var isD: ObjCBool = false
+                    if fm.fileExists(atPath: dir, isDirectory: &isD), isD.boolValue {
+                        let raw = (try? fm.contentsOfDirectory(atPath: dir)) ?? []
+                        let sorted = raw.filter { $0.hasSuffix(".jpg") || $0.hasSuffix(".jpeg") || $0.hasSuffix(".png") }.sorted()
+                        if !sorted.isEmpty {
+                            self.clipFrameDirCache[dir] = sorted
+                            self.hasAnyClipFrames = true
+                        }
+                    }
+                }
+            }
+        }
+        for ev in spec.events where ev.event_type == "shot" {
+            if let relDir = ev.clip_frames_dir_rel, !relDir.isEmpty {
+                let dir = resolvePath(relDir, projectDir: projectDir)
+                if self.clipFrameDirCache[dir] == nil {
+                    var isD: ObjCBool = false
+                    if fm.fileExists(atPath: dir, isDirectory: &isD), isD.boolValue {
+                        let raw = (try? fm.contentsOfDirectory(atPath: dir)) ?? []
+                        let sorted = raw.filter { $0.hasSuffix(".jpg") || $0.hasSuffix(".jpeg") || $0.hasSuffix(".png") }.sorted()
+                        if !sorted.isEmpty {
+                            self.clipFrameDirCache[dir] = sorted
+                            self.hasAnyClipFrames = true
+                        }
+                    }
+                }
+            }
+        }
 
         let totalF = max(1, spec.total_frames)
         self.frameToEventIdx = Array(repeating: 0, count: totalF)
@@ -591,31 +624,75 @@ final class TVCRenderEngine {
         }
     }
 
-    static func makeFilmGrainTile(size: Int, cs: CGColorSpace) -> CGImage? {
-        var bytes = [UInt8](repeating: 0, count: size * size * 4)
-        var state: UInt64 = 0x5456435F56323021 // deterministic silver-halide seed
-        for i in 0..<(size * size) {
-            state = state &* 6364136223846793005 &+ 1442695040888963407
-            let r1 = UInt8((state >> 56) & 0xFF)
-            state = state &* 6364136223846793005 &+ 1
-            let r2 = UInt8((state >> 56) & 0xFF)
-            let v = UInt8((Int(r1) + Int(r2)) / 2)
-            let idx = i * 4
-            bytes[idx] = v
-            bytes[idx + 1] = v
-            bytes[idx + 2] = v
-            bytes[idx + 3] = 255
-        }
-        let provider = CGDataProvider(data: Data(bytes) as CFData)
-        return provider.flatMap {
-            CGImage(
-                width: size, height: size,
-                bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: size * 4,
-                space: cs,
-                bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
-                provider: $0, decode: nil, shouldInterpolate: false, intent: .defaultIntent
+    static func makePrebakedVignetteGrainFrames(count: Int, width: Int, height: Int, cs: CGColorSpace) -> [CGImage] {
+        // 1. Pre-bake static radial vignette once into a 1080p BGRA buffer
+        let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+        guard let vigCtx = CGContext(
+            data: nil, width: width, height: height,
+            bitsPerComponent: 8, bytesPerRow: width * 4,
+            space: cs, bitmapInfo: bitmapInfo
+        ) else { return [] }
+        let vigColors: [CGColor] = [
+            CGColor(red: 0, green: 0, blue: 0, alpha: 0.0),
+            CGColor(red: 0, green: 0, blue: 0, alpha: 0.03),
+            CGColor(red: 0.01, green: 0.006, blue: 0.012, alpha: 0.24)
+        ]
+        if let grad = CGGradient(colorsSpace: cs, colors: vigColors as CFArray, locations: [0.0, 0.64, 1.0]) {
+            vigCtx.drawRadialGradient(
+                grad,
+                startCenter: CGPoint(x: CGFloat(width) * 0.5, y: CGFloat(height) * 0.5),
+                startRadius: 260,
+                endCenter: CGPoint(x: CGFloat(width) * 0.5, y: CGFloat(height) * 0.5),
+                endRadius: 1180,
+                options: [.drawsAfterEndLocation]
             )
         }
+        guard let vigImg = vigCtx.makeImage() else { return [] }
+
+        // 2. Build 4 distinct lightweight 256x256 organic film-grain tiles (subtle sparse 35mm micro-grain:
+        // breaks 8-bit dark-scene banding without flooding libx264 crf17 with dense salt-and-pepper entropy)
+        var frames: [CGImage] = []
+        let tileSz = 256
+        for k in 0..<count {
+            var gBytes = [UInt8](repeating: 0, count: tileSz * tileSz * 4)
+            var state: UInt64 = 0x5456435F56333021 &+ UInt64(k) &* 0x9E3779B97F4A7C15
+            for i in 0..<(tileSz * tileSz) {
+                state = state &* 6364136223846793005 &+ 1442695040888963407
+                let r1 = Int((state >> 56) & 0xFF)
+                state = state &* 6364136223846793005 &+ 1
+                let r2 = Int((state >> 56) & 0xFF)
+                let centered = (r1 + r2) / 2 - 128 // [-128, 127] triangular PDF
+                // Keep subtle organic +/-1..3/255 dither on ~35% of pixels (zero x264 bitrate explosion)
+                let mag = abs(centered)
+                if mag < 44 { continue }
+                let a = UInt8(min(3, (mag - 44) / 24 + 1))
+                let luma: UInt8 = centered >= 0 ? a : 0
+                let idx = i * 4
+                gBytes[idx]     = luma // B
+                gBytes[idx + 1] = luma // G
+                gBytes[idx + 2] = luma // R
+                gBytes[idx + 3] = a    // A
+            }
+            guard let provider = CGDataProvider(data: Data(gBytes) as CFData),
+                  let grainTile = CGImage(
+                      width: tileSz, height: tileSz,
+                      bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: tileSz * 4,
+                      space: cs,
+                      bitmapInfo: CGBitmapInfo(rawValue: bitmapInfo),
+                      provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent
+                  ),
+                  let fCtx = CGContext(
+                      data: nil, width: width, height: height,
+                      bitsPerComponent: 8, bytesPerRow: width * 4,
+                      space: cs, bitmapInfo: bitmapInfo
+                  ) else { continue }
+            fCtx.draw(vigImg, in: CGRect(x: 0, y: 0, width: width, height: height))
+            fCtx.draw(grainTile, in: CGRect(x: CGFloat((k * 67) % tileSz) - CGFloat(tileSz), y: CGFloat((k * 113) % tileSz) - CGFloat(tileSz), width: CGFloat(tileSz), height: CGFloat(tileSz)), byTiling: true)
+            if let composed = fCtx.makeImage() {
+                frames.append(composed)
+            }
+        }
+        return frames
     }
 
     func getImageOptional(_ relPath: String) -> CGImage? {
@@ -632,6 +709,7 @@ final class TVCRenderEngine {
     }
 
     func loadClipFrameIfExists(ev: TimelineEvent, localFrame: Int) -> CGImage? {
+        if !hasAnyClipFrames { return nil }
         let shotId = ev.shot_id ?? ""
         var candidateDirs: [String] = []
         if let relDir = ev.clip_frames_dir_rel, !relDir.isEmpty {
@@ -642,20 +720,8 @@ final class TVCRenderEngine {
             candidateDirs.append("\(projectDir)/assets/clip_frames/\(shotId)")
         }
 
-        let fm = FileManager.default
         for dir in candidateDirs {
-            var isDir: ObjCBool = false
-            guard fm.fileExists(atPath: dir, isDirectory: &isDir), isDir.boolValue else { continue }
-            let files: [String]
-            if let cached = clipFrameDirCache[dir] {
-                files = cached
-            } else {
-                let raw = (try? fm.contentsOfDirectory(atPath: dir)) ?? []
-                let sorted = raw.filter { $0.hasSuffix(".jpg") || $0.hasSuffix(".jpeg") || $0.hasSuffix(".png") }.sorted()
-                clipFrameDirCache[dir] = sorted
-                files = sorted
-            }
-            if files.isEmpty { continue }
+            guard let files = clipFrameDirCache[dir], !files.isEmpty else { continue }
             let idx = min(max(0, localFrame), files.count - 1)
             let fullPath = "\(dir)/\(files[idx])"
             if let img = loadOptionalCGImage(fullPath) {
@@ -746,14 +812,19 @@ final class TVCRenderEngine {
             return
         }
 
-        guard let imgRel = ev.image_rel, let img = getImageOptional(imgRel) else {
-            ctx.setFillColor(CGColor(red: 0.04, green: 0.04, blue: 0.045, alpha: 1.0))
-            ctx.fill(CGRect(x: 0, y: 0, width: W, height: H))
-            return
+        // D6 Zero Silent Missing-Image Fallback: missing shot frame MUST exit non-zero!
+        guard let imgRel = ev.image_rel, !imgRel.isEmpty, let img = getImageOptional(imgRel) else {
+            let expected = ev.image_rel.map { resolvePath($0, projectDir: projectDir) } ?? "<nil>"
+            fputs("ERROR [D6]: Missing required shot image for \(shotId): \(expected)\n", stderr)
+            exit(2)
         }
 
-        // 2. Match Cut (start -> end frame optical morph)
-        if let endRel = ev.end_image_rel, !endRel.isEmpty, let endImg = getImageOptional(endRel) {
+        // 2. Match Cut (start -> end frame optical morph; D6: missing declared _end.jpg MUST exit non-zero!)
+        if let endRel = ev.end_image_rel, !endRel.isEmpty {
+            guard let endImg = getImageOptional(endRel) else {
+                fputs("ERROR [D6]: Missing required Match Cut end frame for \(shotId): \(resolvePath(endRel, projectDir: projectDir))\n", stderr)
+                exit(2)
+            }
             let p1 = clamp(t / 0.68, 0.0, 1.0)
             let scale1 = lerp(1.00, 1.32, pow(p1, 1.40))
             drawCameraImage(ctx: ctx, img: img, scale: scale1, anchorX: 0.50, anchorTopY: 0.50, alpha: 1.0)
@@ -891,32 +962,10 @@ final class TVCRenderEngine {
     }
 
     func renderFilmTextureAndVignette(ctx: CGContext, globalFrame: Int) {
-        ctx.saveGState()
-        let vigColors: [CGColor] = [
-            CGColor(red: 0, green: 0, blue: 0, alpha: 0.0),
-            CGColor(red: 0, green: 0, blue: 0, alpha: 0.03),
-            CGColor(red: 0.01, green: 0.006, blue: 0.012, alpha: 0.24)
-        ]
-        if let grad = CGGradient(colorsSpace: cs, colors: vigColors as CFArray, locations: [0.0, 0.64, 1.0]) {
-            ctx.drawRadialGradient(
-                grad,
-                startCenter: CGPoint(x: W * 0.5, y: H * 0.5),
-                startRadius: 260,
-                endCenter: CGPoint(x: W * 0.5, y: H * 0.5),
-                endRadius: 1180,
-                options: [.drawsAfterEndLocation]
-            )
-        }
-        ctx.restoreGState()
-
-        if let tile = grainTile {
-            let ox = CGFloat((globalFrame * 97) % 256)
-            let oy = CGFloat((globalFrame * 173) % 256)
-            ctx.saveGState()
-            ctx.setBlendMode(.softLight)
-            ctx.setAlpha(0.052)
-            ctx.draw(tile, in: CGRect(x: -ox, y: -oy, width: 256, height: 256), byTiling: true)
-            ctx.restoreGState()
+        // Single fast pre-baked blit (static 1080p vignette + 4-frame looping lightweight film grain)
+        if !vignetteGrainFrames.isEmpty {
+            let vg = vignetteGrainFrames[globalFrame % vignetteGrainFrames.count]
+            ctx.draw(vg, in: CGRect(x: 0, y: 0, width: W, height: H))
         }
     }
 
@@ -952,13 +1001,14 @@ final class TVCRenderEngine {
         let preset = normalizePresetName(presetOverride ?? ev.preset ?? defaultPreset)
         let pal: TransitionPalette
         if presetOverride != nil {
-            pal = TransitionPalette.resolve(primaryHex: nil, secondaryHex: nil, flashHex: nil, preset: preset)
+            pal = TransitionPalette.resolve(primaryHex: nil, secondaryHex: nil, flashHex: nil, preset: preset, paletteTable: spec.transition_palettes)
         } else {
             pal = TransitionPalette.resolve(
                 primaryHex: ev.primary_hex ?? defaultTransitionStyle?.primary_hex,
                 secondaryHex: ev.secondary_hex ?? defaultTransitionStyle?.secondary_hex,
                 flashHex: ev.flash_hex ?? defaultTransitionStyle?.flash_hex,
-                preset: preset
+                preset: preset,
+                paletteTable: spec.transition_palettes
             )
         }
 
@@ -1647,7 +1697,7 @@ final class TVCRenderEngine {
             return
         }
 
-        // Mode 2: Track B Luxury Card (mutually exclusive with Track A)
+        // Mode 2: Track B Luxury Card (mutually exclusive with Track A, CGImage-cached per cue)
         var luxuryCardActive = false
         if let card = ev.luxury_card_cue {
             let suppress = card.suppress_visual_overlay ?? false
@@ -1661,47 +1711,18 @@ final class TVCRenderEngine {
                 let alpha = min(fadeIn, fadeOut)
 
                 if alpha > 0.002 {
-                    ctx.saveGState()
-                    ctx.setFillColor(CGColor(red: 0, green: 0, blue: 0, alpha: 0.18 * alpha))
-                    ctx.fill(CGRect(x: 0, y: 0, width: W, height: H))
-                    ctx.restoreGState()
-
-                    drawRadialGlow(
-                        ctx: ctx, cx: 960, cy: 540, innerR: 60, outerR: 780,
-                        innerColor: CGColor(red: 0, green: 0, blue: 0, alpha: 0.16 * alpha),
-                        midColor: CGColor(red: 0, green: 0, blue: 0, alpha: 0.05 * alpha),
-                        blend: .normal
-                    )
-
-                    let rawSegments = splitLuxuryCardLines(card.text)
-                    let brassGold = CGColor(red: 0.722, green: 0.541, blue: 0.267, alpha: alpha)
                     let isLatinCard = (ev.is_foreign_b ?? false) || (ev.is_italian_b ?? false)
-                    if rawSegments.count >= 2 {
-                        let line1Str = rawSegments[0]
-                        let line2Str = rawSegments[1]
-                        let maxChars = max(line1Str.count, line2Str.count)
-                        let kern: CGFloat = isLatinCard ? 9.0 : ((maxChars >= 12) ? 13.0 : ((maxChars >= 9) ? 18.0 : 24.0))
-
-                        let (ct1, w1, asc1, desc1) = buildTrackedLine(text: line1Str, fontCJK: fontLuxuryCJK, fontLatin: fontLuxuryLatin, color: brassGold, kern: kern)
-                        let (ct2, w2, asc2, desc2) = buildTrackedLine(text: line2Str, fontCJK: fontLuxuryCJK, fontLatin: fontLuxuryLatin, color: brassGold, kern: kern)
-
-                        let halfGap: CGFloat = 52.0
-                        let y1 = (H * 0.5 + halfGap) - (asc1 - desc1) * 0.5
-                        let y2 = (H * 0.5 - halfGap) - (asc2 - desc2) * 0.5
-                        drawGoldLine(ctx: ctx, line: ct1, x: (W - w1) * 0.5, y: y1, w: w1, asc: asc1, desc: desc1, alpha: alpha)
-                        drawGoldLine(ctx: ctx, line: ct2, x: (W - w2) * 0.5, y: y2, w: w2, asc: asc2, desc: desc2, alpha: alpha)
-                    } else if let single = rawSegments.first {
-                        let maxChars = single.count
-                        let kern: CGFloat = isLatinCard ? 9.0 : ((maxChars >= 12) ? 13.0 : ((maxChars >= 9) ? 18.0 : 24.0))
-                        let (ct, w, asc, desc) = buildTrackedLine(text: single, fontCJK: fontLuxuryCJK, fontLatin: fontLuxuryLatin, color: brassGold, kern: kern)
-                        let y = (H * 0.5) - (asc - desc) * 0.5
-                        drawGoldLine(ctx: ctx, line: ct, x: (W - w) * 0.5, y: y, w: w, asc: asc, desc: desc, alpha: alpha)
+                    if let cachedImg = getOrBakeLuxuryCardImage(text: card.text, isLatin: isLatinCard) {
+                        ctx.saveGState()
+                        ctx.setAlpha(alpha)
+                        ctx.draw(cachedImg, in: CGRect(x: 0, y: 0, width: W, height: H))
+                        ctx.restoreGState()
                     }
                 }
             }
         }
 
-        // Mode 3: Track A Director Subtitles (bottom centered, 0ms overlap with Track B)
+        // Mode 3: Track A Director Subtitles (bottom centered, 0ms overlap with Track B, CGImage-cached per cue)
         if !luxuryCardActive, let subs = ev.director_subtitles {
             for cue in subs {
                 if tSec >= cue.offset_start_sec && tSec < cue.offset_end_sec {
@@ -1712,66 +1733,157 @@ final class TVCRenderEngine {
                     let fo = clamp(CGFloat(cue.offset_end_sec - tSec) / 0.05, 0.0, 1.0)
                     let alpha = min(fi, fo)
 
-                    ctx.saveGState()
-                    let btmColors: [CGColor] = [
-                        CGColor(red: 0, green: 0, blue: 0, alpha: 0.28 * alpha),
-                        CGColor(red: 0, green: 0, blue: 0, alpha: 0.0)
-                    ]
-                    if let grad = CGGradient(colorsSpace: cs, colors: btmColors as CFArray, locations: [0.0, 1.0]) {
-                        ctx.drawLinearGradient(grad, start: CGPoint(x: 960, y: 0), end: CGPoint(x: 960, y: 168), options: [])
+                    if alpha > 0.002, let stripImg = getOrBakeDirectorSubtitleStrip(clean: clean) {
+                        ctx.saveGState()
+                        ctx.setAlpha(alpha)
+                        ctx.draw(stripImg, in: CGRect(x: 0, y: 0, width: W, height: 180))
+                        ctx.restoreGState()
                     }
-                    ctx.restoreGState()
-
-                    let white = CGColor(red: 1.0, green: 1.0, blue: 1.0, alpha: alpha)
-                    let (line, w, _, desc) = buildTrackedLine(text: clean, fontCJK: fontDirectorSub, color: white, kern: 1.6)
-                    let baselineY: CGFloat = 72.0 + desc
-                    drawCleanShadowedLine(ctx: ctx, line: line, x: (W - w) * 0.5, y: baselineY, alpha: alpha, blur1: 10, blur2: 3)
                     break
                 }
             }
         }
     }
 
+    func getOrBakeDirectorSubtitleStrip(clean: String) -> CGImage? {
+        if let cached = subtitleStripCache[clean] { return cached }
+        let stripH = 180
+        let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+        guard let sCtx = CGContext(
+            data: nil, width: 1920, height: stripH,
+            bitsPerComponent: 8, bytesPerRow: 1920 * 4,
+            space: cs, bitmapInfo: bitmapInfo
+        ) else { return nil }
+
+        let btmColors: [CGColor] = [
+            CGColor(red: 0, green: 0, blue: 0, alpha: 0.28),
+            CGColor(red: 0, green: 0, blue: 0, alpha: 0.0)
+        ]
+        if let grad = CGGradient(colorsSpace: cs, colors: btmColors as CFArray, locations: [0.0, 1.0]) {
+            sCtx.drawLinearGradient(grad, start: CGPoint(x: 960, y: 0), end: CGPoint(x: 960, y: 168), options: [])
+        }
+        let white = CGColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)
+        let (line, w, _, desc) = buildTrackedLine(text: clean, fontCJK: fontDirectorSub, color: white, kern: 1.6)
+        let baselineY: CGFloat = 72.0 + desc
+        drawCleanShadowedLine(ctx: sCtx, line: line, x: (W - w) * 0.5, y: baselineY, alpha: 1.0, blur1: 10, blur2: 3)
+        if let img = sCtx.makeImage() {
+            subtitleStripCache[clean] = img
+            return img
+        }
+        return nil
+    }
+
+    func getOrBakeLuxuryCardImage(text: String, isLatin: Bool) -> CGImage? {
+        let key = "\(isLatin ? "L" : "C")|\(text)"
+        if let cached = luxuryCardCache[key] { return cached }
+        let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+        guard let cCtx = CGContext(
+            data: nil, width: 1920, height: 1080,
+            bitsPerComponent: 8, bytesPerRow: 1920 * 4,
+            space: cs, bitmapInfo: bitmapInfo
+        ) else { return nil }
+
+        cCtx.setFillColor(CGColor(red: 0, green: 0, blue: 0, alpha: 0.18))
+        cCtx.fill(CGRect(x: 0, y: 0, width: W, height: H))
+
+        drawRadialGlow(
+            ctx: cCtx, cx: 960, cy: 540, innerR: 60, outerR: 780,
+            innerColor: CGColor(red: 0, green: 0, blue: 0, alpha: 0.16),
+            midColor: CGColor(red: 0, green: 0, blue: 0, alpha: 0.05),
+            blend: .normal
+        )
+
+        let rawSegments = splitLuxuryCardLines(text)
+        let brassGold = CGColor(red: 0.722, green: 0.541, blue: 0.267, alpha: 1.0)
+        if rawSegments.count >= 2 {
+            let line1Str = rawSegments[0]
+            let line2Str = rawSegments[1]
+            let maxChars = max(line1Str.count, line2Str.count)
+            let kern: CGFloat = isLatin ? 9.0 : ((maxChars >= 12) ? 13.0 : ((maxChars >= 9) ? 18.0 : 24.0))
+
+            let (ct1, w1, asc1, desc1) = buildTrackedLine(text: line1Str, fontCJK: fontLuxuryCJK, fontLatin: fontLuxuryLatin, color: brassGold, kern: kern)
+            let (ct2, w2, asc2, desc2) = buildTrackedLine(text: line2Str, fontCJK: fontLuxuryCJK, fontLatin: fontLuxuryLatin, color: brassGold, kern: kern)
+
+            let halfGap: CGFloat = 52.0
+            let y1 = (H * 0.5 + halfGap) - (asc1 - desc1) * 0.5
+            let y2 = (H * 0.5 - halfGap) - (asc2 - desc2) * 0.5
+            drawGoldLine(ctx: cCtx, line: ct1, x: (W - w1) * 0.5, y: y1, w: w1, asc: asc1, desc: desc1, alpha: 1.0)
+            drawGoldLine(ctx: cCtx, line: ct2, x: (W - w2) * 0.5, y: y2, w: w2, asc: asc2, desc: desc2, alpha: 1.0)
+        } else if let single = rawSegments.first {
+            let maxChars = single.count
+            let kern: CGFloat = isLatin ? 9.0 : ((maxChars >= 12) ? 13.0 : ((maxChars >= 9) ? 18.0 : 24.0))
+            let (ct, w, asc, desc) = buildTrackedLine(text: single, fontCJK: fontLuxuryCJK, fontLatin: fontLuxuryLatin, color: brassGold, kern: kern)
+            let y = (H * 0.5) - (asc - desc) * 0.5
+            drawGoldLine(ctx: cCtx, line: ct, x: (W - w) * 0.5, y: y, w: w, asc: asc, desc: desc, alpha: 1.0)
+        }
+        if let img = cCtx.makeImage() {
+            luxuryCardCache[key] = img
+            return img
+        }
+        return nil
+    }
+
     func drawEndcardBottomSlogan(ctx: CGContext, rawText: String, alpha: CGFloat) {
+        if let cached = endcardSloganCache[rawText] {
+            ctx.saveGState()
+            ctx.setAlpha(alpha)
+            ctx.draw(cached, in: CGRect(x: 0, y: 0, width: W, height: 250))
+            ctx.restoreGState()
+            return
+        }
         let lines = splitLuxuryCardLines(rawText)
         guard !lines.isEmpty else { return }
 
+        let stripH = 250
+        let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+        guard let eCtx = CGContext(
+            data: nil, width: 1920, height: stripH,
+            bitsPerComponent: 8, bytesPerRow: 1920 * 4,
+            space: cs, bitmapInfo: bitmapInfo
+        ) else { return }
+
         // Subtle dark legibility veil in bottom safe zone (leaves upper brand mark untouched)
-        ctx.saveGState()
         let btmColors: [CGColor] = [
-            CGColor(red: 0.015, green: 0.012, blue: 0.010, alpha: 0.62 * alpha),
-            CGColor(red: 0.015, green: 0.012, blue: 0.010, alpha: 0.22 * alpha),
+            CGColor(red: 0.015, green: 0.012, blue: 0.010, alpha: 0.62),
+            CGColor(red: 0.015, green: 0.012, blue: 0.010, alpha: 0.22),
             CGColor(red: 0.015, green: 0.012, blue: 0.010, alpha: 0.0)
         ]
         if let grad = CGGradient(colorsSpace: cs, colors: btmColors as CFArray, locations: [0.0, 0.55, 1.0]) {
-            ctx.drawLinearGradient(grad, start: CGPoint(x: W * 0.5, y: 0), end: CGPoint(x: W * 0.5, y: 240), options: [])
+            eCtx.drawLinearGradient(grad, start: CGPoint(x: W * 0.5, y: 0), end: CGPoint(x: W * 0.5, y: 240), options: [])
         }
-        ctx.restoreGState()
 
         // Delicate brass separator hairline above bottom slogan
-        ctx.saveGState()
+        eCtx.saveGState()
         let ruleW: CGFloat = 460.0
         let ruleY: CGFloat = lines.count >= 2 ? 194.0 : 154.0
-        ctx.clip(to: CGRect(x: (W - ruleW) * 0.5, y: ruleY, width: ruleW, height: 1.2))
+        eCtx.clip(to: CGRect(x: (W - ruleW) * 0.5, y: ruleY, width: ruleW, height: 1.2))
         let rColors: [CGColor] = [
             CGColor(red: 0.85, green: 0.70, blue: 0.42, alpha: 0.0),
-            CGColor(red: 0.90, green: 0.76, blue: 0.48, alpha: 0.65 * alpha),
+            CGColor(red: 0.90, green: 0.76, blue: 0.48, alpha: 0.65),
             CGColor(red: 0.85, green: 0.70, blue: 0.42, alpha: 0.0)
         ]
         if let rGrad = CGGradient(colorsSpace: cs, colors: rColors as CFArray, locations: [0.0, 0.5, 1.0]) {
-            ctx.drawLinearGradient(rGrad, start: CGPoint(x: (W - ruleW) * 0.5, y: ruleY), end: CGPoint(x: (W + ruleW) * 0.5, y: ruleY), options: [])
+            eCtx.drawLinearGradient(rGrad, start: CGPoint(x: (W - ruleW) * 0.5, y: ruleY), end: CGPoint(x: (W + ruleW) * 0.5, y: ruleY), options: [])
         }
-        ctx.restoreGState()
+        eCtx.restoreGState()
 
-        let ivory = CGColor(red: 0.976, green: 0.945, blue: 0.878, alpha: alpha)
+        let ivory = CGColor(red: 0.976, green: 0.945, blue: 0.878, alpha: 1.0)
         if lines.count >= 2 {
             let (ct1, w1, _, _) = buildTrackedLine(text: lines[0], fontCJK: fontEndcardSloganCJK, fontLatin: fontEndcardSloganLatin, color: ivory, kern: 8.5)
             let (ct2, w2, _, _) = buildTrackedLine(text: lines[1], fontCJK: fontEndcardSloganCJK, fontLatin: fontEndcardSloganLatin, color: ivory, kern: 8.5)
-            drawCleanShadowedLine(ctx: ctx, line: ct1, x: (W - w1) * 0.5, y: 136.0, alpha: alpha, blur1: 14, blur2: 4)
-            drawCleanShadowedLine(ctx: ctx, line: ct2, x: (W - w2) * 0.5, y: 82.0, alpha: alpha, blur1: 14, blur2: 4)
+            drawCleanShadowedLine(ctx: eCtx, line: ct1, x: (W - w1) * 0.5, y: 136.0, alpha: 1.0, blur1: 14, blur2: 4)
+            drawCleanShadowedLine(ctx: eCtx, line: ct2, x: (W - w2) * 0.5, y: 82.0, alpha: 1.0, blur1: 14, blur2: 4)
         } else {
             let (ct, w, _, _) = buildTrackedLine(text: lines[0], fontCJK: fontEndcardSloganCJK, fontLatin: fontEndcardSloganLatin, color: ivory, kern: 8.5)
-            drawCleanShadowedLine(ctx: ctx, line: ct, x: (W - w) * 0.5, y: 96.0, alpha: alpha, blur1: 14, blur2: 4)
+            drawCleanShadowedLine(ctx: eCtx, line: ct, x: (W - w) * 0.5, y: 96.0, alpha: 1.0, blur1: 14, blur2: 4)
+        }
+
+        if let baked = eCtx.makeImage() {
+            endcardSloganCache[rawText] = baked
+            ctx.saveGState()
+            ctx.setAlpha(alpha)
+            ctx.draw(baked, in: CGRect(x: 0, y: 0, width: W, height: CGFloat(stripH)))
+            ctx.restoreGState()
         }
     }
 
@@ -1857,7 +1969,7 @@ final class TVCRenderEngine {
             shutter_id: "T1", preset: nil, primary_hex: nil, secondary_hex: nil, flash_hex: nil,
             mode: nil, start_frame: 0, duration_frames: 14, end_frame: 14,
             start_sec: 0, duration_sec: 0.56, end_sec: 0.56,
-            image_rel: nil, end_image_rel: nil, clip_rel: nil, clip_frames_dir_rel: nil,
+            image_rel: nil, bg_image_rel: nil, end_image_rel: nil, clip_rel: nil, clip_frames_dir_rel: nil,
             camera_motion: nil, b_lang: nil, is_foreign_b: nil, is_italian_b: nil,
             luxury_card: nil, director_subtitles: nil, luxury_card_cue: nil
         )
@@ -1985,11 +2097,20 @@ final class TVCRenderEngine {
 
     // MARK: - Deterministic Vector Endcard Composer
 
-    func composeEndcard() {
-        let bgPrimary  = "\(projectDir)/assets/frames/\(lastShotId)_bg.jpg"
+    func composeEndcard(allowInplace: Bool = false) {
+        let lastEv = (lastShotEventIdx >= 0 && lastShotEventIdx < spec.events.count) ? spec.events[lastShotEventIdx] : nil
+        let bgRel = lastEv?.bg_image_rel ?? "assets/frames/\(lastShotId)_bg.jpg"
+        let bgPrimary  = resolvePath(bgRel, projectDir: projectDir)
         let bgFallback = "\(projectDir)/assets/frames/\(lastShotId).jpg"
         let outFrame   = "\(projectDir)/assets/frames/\(lastShotId).jpg"
         let outConcept = "\(projectDir)/06_concept_brand_endcard.jpg"
+
+        // D6 Anti-Double-Bake Guard: require clean *_bg.jpg plate unless explicitly overridden!
+        let bgImgOpt = loadOptionalCGImage(bgPrimary)
+        if bgImgOpt == nil && !allowInplace {
+            fputs("ERROR [compose-endcard]: Clean background plate missing (\(bgPrimary)); refusing to double-bake onto \(outFrame). Pass --allow-inplace-endcard only if intentional.\n", stderr)
+            exit(2)
+        }
 
         guard let ctx = CGContext(
             data: nil, width: 1920, height: 1080, bitsPerComponent: 8, bytesPerRow: 0,
@@ -2012,12 +2133,12 @@ final class TVCRenderEngine {
             )
         }
 
-        // 2. Load background plate if present
+        // 2. Load background plate
         var plateSource = "procedural charcoal-walnut gradient"
-        if let bgImg = loadOptionalCGImage(bgPrimary) {
+        if let bgImg = bgImgOpt {
             drawCoverScaled(ctx: ctx, img: bgImg, rect: CGRect(x: 0, y: 0, width: W, height: H))
             plateSource = bgPrimary
-        } else if let fbImg = loadOptionalCGImage(bgFallback) {
+        } else if allowInplace, let fbImg = loadOptionalCGImage(bgFallback) {
             drawCoverScaled(ctx: ctx, img: fbImg, rect: CGRect(x: 0, y: 0, width: W, height: H))
             plateSource = bgFallback
         }
@@ -2419,9 +2540,15 @@ final class TVCRenderEngine {
 
         let subX = sealCenter.x + sealR + (is4x3 ? 28.0 : 38.0)
         let subMaxW = max(120.0, maxTextRightX - subX)
-        let (stLine, stW, stAsc, stDesc) = buildTrackedLine(text: subTop, fontCJK: songReg(is4x3 ? 17 : 21), fontLatin: latFont(is4x3 ? 17 : 21), color: brass, kern: 2.5)
-        drawCleanShadowedLine(ctx: ctx, line: stLine, x: subX, y: sealCenter.y + 18, alpha: 1.0, blur1: 10, blur2: 3)
-        overlayRects.append(CGRect(x: subX, y: sealCenter.y + 18 - stDesc, width: min(stW, subMaxW), height: stAsc + stDesc))
+        // L2424 fix: actually scale down subTop font size to fit subMaxW before recording overlayRects!
+        var stSize: CGFloat = is4x3 ? 17.0 : 21.0
+        var stRes = buildTrackedLine(text: subTop, fontCJK: songReg(stSize), fontLatin: latFont(stSize), color: brass, kern: 2.5)
+        while stSize > 11.0 && stRes.1 > subMaxW {
+            stSize -= 1.0
+            stRes = buildTrackedLine(text: subTop, fontCJK: songReg(stSize), fontLatin: latFont(stSize), color: brass, kern: 1.5)
+        }
+        drawCleanShadowedLine(ctx: ctx, line: stRes.0, x: subX, y: sealCenter.y + 18, alpha: 1.0, blur1: 10, blur2: 3)
+        overlayRects.append(CGRect(x: subX, y: sealCenter.y + 18 - stRes.3, width: stRes.1, height: stRes.2 + stRes.3))
 
         var sbSize: CGFloat = is4x3 ? 21.0 : 25.0
         var sbRes = buildTrackedLine(text: subBottom, fontCJK: songReg(sbSize), fontLatin: latFont(sbSize * 0.9), color: warmSub, kern: 2.0)
@@ -2546,11 +2673,40 @@ func makeBGRAFrameContext(buf: UnsafeMutableRawPointer, cs: CGColorSpace) -> CGC
     return ctx
 }
 
+// Fast 50ms hardware VideoToolbox probe (auto-enables HW outside sandbox; safely falls back to libx264 inside sandbox)
+func probeVideoToolboxAvailable(ffmpegBin: String) -> Bool {
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: ffmpegBin)
+    p.arguments = [
+        "-nostdin", "-hide_banner", "-loglevel", "error",
+        "-f", "lavfi", "-i", "color=black:s=64x64:d=0.04:r=25",
+        "-frames:v", "1", "-c:v", "h264_videotoolbox", "-f", "null", "-"
+    ]
+    p.standardOutput = FileHandle.nullDevice
+    p.standardError = FileHandle.nullDevice
+    do {
+        try p.run()
+        let deadline = Date().addingTimeInterval(0.35)
+        while p.isRunning && Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.01)
+        }
+        if p.isRunning {
+            p.terminate()
+            return false
+        }
+        return p.terminationStatus == 0
+    } catch {
+        return false
+    }
+}
+
 let rawArgs = CommandLine.arguments
 var projectDir = FileManager.default.currentDirectoryPath
 var timelineArg: String? = nil
 var specArg: String? = nil
 var coverPrefixArg: String? = nil
+var encoderModeArg: String = "auto"
+var allowInplaceEndcard = false
 var modeArgs: [String] = []
 
 var argIdx = 1
@@ -2568,6 +2724,12 @@ while argIdx < rawArgs.count {
     } else if flag == "--cover-prefix", argIdx + 1 < rawArgs.count {
         coverPrefixArg = rawArgs[argIdx + 1]
         argIdx += 2
+    } else if flag == "--encoder", argIdx + 1 < rawArgs.count {
+        encoderModeArg = rawArgs[argIdx + 1].lowercased()
+        argIdx += 2
+    } else if flag == "--allow-inplace-endcard" {
+        allowInplaceEndcard = true
+        argIdx += 1
     } else {
         modeArgs.append(flag)
         argIdx += 1
@@ -2576,15 +2738,15 @@ while argIdx < rawArgs.count {
 
 if modeArgs.isEmpty || modeArgs[0] == "--help" || modeArgs[0] == "-h" {
     print("""
-    tvc_render_engine (Luxury Parody TVC v2.0.0)
+    tvc_render_engine (Luxury Parody TVC v3.0.0)
     Usage:
-      tvc_render_engine --project-dir <dir> [--timeline <path>] [--spec <path>] <mode>
+      tvc_render_engine --project-dir <dir> [--timeline <path>] [--spec <path>] [--encoder auto|hw|sw] <mode>
     Modes:
-      --all <workers>
+      --all [workers]        (default: 6 workers; sandbox uses libx264 veryfast crf17 threads=2, non-sandbox auto-uses h264_videotoolbox)
       --chunk <startF> <endF> <outMp4>
       --preview-frame <frameNum> <outJpg>
       --render-transition-gallery <outDir>
-      --compose-endcard
+      --compose-endcard [--allow-inplace-endcard]
       --render-covers [--cover-prefix <prefix>]
     """)
     exit(0)
@@ -2595,7 +2757,10 @@ let engine = try TVCRenderEngine(projectDir: projectDir, timelineArg: timelineAr
 
 switch modeArgs[0] {
 case "--preview-frame":
-    guard modeArgs.count >= 3 else { fatalError("Usage: --preview-frame <frameNum> <outJpg>") }
+    guard modeArgs.count >= 3 else {
+        fputs("Usage: --preview-frame <frameNum> <outJpg>\n", stderr)
+        exit(2)
+    }
     let frameNum = Int(modeArgs[1]) ?? 0
     let outPath = modeArgs[2]
     let byteCount = 1920 * 1080 * 4
@@ -2603,31 +2768,43 @@ case "--preview-frame":
     defer { buf.deallocate() }
     let ctx = makeBGRAFrameContext(buf: buf, cs: engine.cs)
     engine.renderGlobalFrame(ctx: ctx, globalFrame: frameNum)
-    guard let img = ctx.makeImage() else { fatalError("makeImage failed") }
+    guard let img = ctx.makeImage() else {
+        fputs("ERROR: makeImage failed\n", stderr)
+        exit(2)
+    }
     saveJPEG(img, to: outPath, quality: 0.95)
     print("Preview frame \(frameNum) -> \(outPath)")
 
 case "--render-transition-gallery":
-    guard modeArgs.count >= 2 else { fatalError("Usage: --render-transition-gallery <outDir>") }
+    guard modeArgs.count >= 2 else {
+        fputs("Usage: --render-transition-gallery <outDir>\n", stderr)
+        exit(2)
+    }
     engine.renderTransitionGallery(outDir: modeArgs[1])
 
 case "--compose-endcard":
-    engine.composeEndcard()
+    engine.composeEndcard(allowInplace: allowInplaceEndcard)
 
 case "--render-covers":
     engine.renderCovers(coverPrefix: coverPrefixArg)
 
 case "--chunk":
     guard modeArgs.count >= 4, let startF = Int(modeArgs[1]), let endF = Int(modeArgs[2]) else {
-        fatalError("Usage: --chunk <startF> <endF> <outMp4>")
+        fputs("Usage: --chunk <startF> <endF> <outMp4>\n", stderr)
+        exit(2)
     }
     let outMp4 = modeArgs[3]
+    let useHW: Bool = (encoderModeArg == "hw") || (encoderModeArg == "auto" && probeVideoToolboxAvailable(ffmpegBin: ffmpegBin))
+    let encArgs: [String] = useHW
+        ? ["-c:v", "h264_videotoolbox", "-b:v", "10M", "-maxrate", "14M", "-allow_sw", "0"]
+        : ["-c:v", "libx264", "-preset", "veryfast", "-crf", "17", "-threads", "2"]
+
     let proc = Process()
     proc.executableURL = URL(fileURLWithPath: ffmpegBin)
     proc.arguments = [
         "-nostdin", "-y", "-loglevel", "error",
         "-f", "rawvideo", "-pix_fmt", "bgra", "-s", "1920x1080", "-r", "\(engine.fps)", "-i", "pipe:0",
-        "-c:v", "libx264", "-preset", "medium", "-crf", "18",
+        ] + encArgs + [
         "-pix_fmt", "yuv420p", "-fps_mode", "cfr", "-video_track_timescale", "12800",
         outMp4
     ]
@@ -2636,33 +2813,57 @@ case "--chunk":
     try proc.run()
     let fh = pipe.fileHandleForWriting
 
+    // Ignore SIGPIPE so EPIPE throws cleanly into our catch block instead of silent crash
+    signal(SIGPIPE, SIG_IGN)
+
     let byteCount = 1920 * 1080 * 4
     let buf = UnsafeMutableRawPointer.allocate(byteCount: byteCount, alignment: 64)
     defer { buf.deallocate() }
     let ctx = makeBGRAFrameContext(buf: buf, cs: engine.cs)
 
+    var writeError: Error? = nil
     for f in startF..<endF {
         autoreleasepool {
             engine.renderGlobalFrame(ctx: ctx, globalFrame: f)
             let data = Data(bytesNoCopy: buf, count: byteCount, deallocator: .none)
-            try? fh.write(contentsOf: data)
+            do {
+                try fh.write(contentsOf: data)
+            } catch {
+                writeError = error
+            }
         }
+        if writeError != nil { break }
     }
     try? fh.close()
+    if let err = writeError {
+        if proc.isRunning { proc.terminate() }
+        proc.waitUntilExit()
+        fputs("ERROR [EPIPE]: Failed piping frame to ffmpeg in chunk \(startF)..<\(endF): \(err)\n", stderr)
+        exit(2)
+    }
     proc.waitUntilExit()
     if proc.terminationStatus != 0 {
-        fatalError("FFmpeg chunk \(startF)..<\(endF) failed with code \(proc.terminationStatus)")
+        fputs("ERROR: FFmpeg chunk \(startF)..<\(endF) failed with code \(proc.terminationStatus)\n", stderr)
+        exit(2)
     }
-    print("Completed chunk \(startF)..<\(endF) -> \(outMp4)")
+    print("Completed chunk \(startF)..<\(endF) [\(useHW ? "hw:videotoolbox" : "sw:x264-veryfast-crf17")] -> \(outMp4)")
 
 case "--all":
-    let requestedWorkers = (modeArgs.count >= 2) ? (Int(modeArgs[1]) ?? 8) : 8
+    let requestedWorkers = (modeArgs.count >= 2) ? (Int(modeArgs[1]) ?? 6) : 6
     let total = engine.spec.total_frames
     let workers = max(1, min(requestedWorkers, total))
     let chunkDir = "\(projectDir)/_tmp_render_chunks_\(ProcessInfo.processInfo.processIdentifier)"
     try? FileManager.default.removeItem(atPath: chunkDir)
     try FileManager.default.createDirectory(atPath: chunkDir, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(atPath: chunkDir) }
+
+    // Probe VideoToolbox ONCE (50ms) and pass explicit encoder mode to chunk children
+    let useHW: Bool = (encoderModeArg == "hw") || (encoderModeArg == "auto" && probeVideoToolboxAvailable(ffmpegBin: ffmpegBin))
+    let childEncoder = useHW ? "hw" : "sw"
+
+    // Establish own process group so cleanup kills all child workers & ffmpeg reliably without risking caller pgid
+    let myPid = getpid()
+    let ownPgidCreated = (setpgid(0, 0) == 0) || (getpgrp() == myPid)
+    let myPgid = getpgrp()
 
     let selfBin = rawArgs[0]
     let baseChunk = total / workers
@@ -2672,8 +2873,22 @@ case "--all":
     var chunkPaths: [String] = []
     var cur = 0
 
+    func cleanupAllChildrenAndTemp() {
+        for p in procs where p.isRunning {
+            p.terminate()
+        }
+        if ownPgidCreated && myPgid == myPid && myPgid > 1 {
+            signal(SIGTERM, SIG_IGN)
+            _ = killpg(myPgid, SIGTERM)
+        }
+        for p in procs {
+            p.waitUntilExit()
+        }
+        try? FileManager.default.removeItem(atPath: chunkDir)
+    }
+
     let t0 = Date()
-    print("Launching \(workers) parallel CoreGraphics+FFmpeg workers for \(total) frames (1920x1080 @ \(engine.fps)fps)...")
+    print("Launching \(workers) parallel workers [\(useHW ? "h264_videotoolbox HW" : "libx264 veryfast crf17 t=2")] for \(total) frames (1920x1080 @ \(engine.fps)fps)...")
     for i in 0..<workers {
         let count = baseChunk + (i < rem ? 1 : 0)
         if count <= 0 { continue }
@@ -2683,7 +2898,7 @@ case "--all":
         let cPath = String(format: "%@/chunk_%02d.mp4", chunkDir, i)
         chunkPaths.append(cPath)
 
-        var childArgs: [String] = ["--project-dir", projectDir]
+        var childArgs: [String] = ["--project-dir", projectDir, "--encoder", childEncoder]
         if let tl = timelineArg { childArgs += ["--timeline", tl] }
         if let sp = specArg { childArgs += ["--spec", sp] }
         childArgs += ["--chunk", "\(s)", "\(e)", cPath]
@@ -2691,15 +2906,36 @@ case "--all":
         let p = Process()
         p.executableURL = URL(fileURLWithPath: selfBin)
         p.arguments = childArgs
-        try p.run()
-        procs.append(p)
+        do {
+            try p.run()
+            procs.append(p)
+        } catch {
+            fputs("ERROR: Failed spawning worker \(i): \(error)\n", stderr)
+            cleanupAllChildrenAndTemp()
+            exit(2)
+        }
     }
 
-    for (i, p) in procs.enumerated() {
-        p.waitUntilExit()
-        if p.terminationStatus != 0 {
-            fatalError("Worker \(i) failed with exit code \(p.terminationStatus)")
+    // Fail-fast wait loop: abort immediately if ANY worker fails instead of blocking on earlier workers
+    var failedWorker: (Int, Int32)? = nil
+    while true {
+        var anyRunning = false
+        for (i, p) in procs.enumerated() {
+            if p.isRunning {
+                anyRunning = true
+            } else if p.terminationStatus != 0 && failedWorker == nil {
+                failedWorker = (i, p.terminationStatus)
+            }
         }
+        if failedWorker != nil || !anyRunning {
+            break
+        }
+        Thread.sleep(forTimeInterval: 0.02)
+    }
+    if let (idx, code) = failedWorker {
+        fputs("ERROR: Worker \(idx) failed with exit code \(code); cleaning up temp chunks.\n", stderr)
+        cleanupAllChildrenAndTemp()
+        exit(code == 0 ? 2 : code)
     }
 
     let listFile = "\(chunkDir)/concat_list.txt"
@@ -2719,13 +2955,15 @@ case "--all":
     ]
     try concatProc.run()
     concatProc.waitUntilExit()
+    try? FileManager.default.removeItem(atPath: chunkDir)
     if concatProc.terminationStatus != 0 {
-        fatalError("FFmpeg concat failed with code \(concatProc.terminationStatus)")
+        fputs("ERROR: FFmpeg concat failed with code \(concatProc.terminationStatus)\n", stderr)
+        exit(2)
     }
 
     let elapsed = Date().timeIntervalSince(t0)
     let fpsSpeed = elapsed > 0.01 ? Double(total) / elapsed : 0.0
-    print(String(format: "SUCCESS! Rendered %d frames -> %@ in %.2fs (%.1f fps)", total, finalOut, elapsed, fpsSpeed))
+    print(String(format: "SUCCESS! Rendered %d frames [%@] -> %@ in %.2fs (%.1f fps)", total, childEncoder, finalOut, elapsed, fpsSpeed))
 
 default:
     fputs("Unknown mode: \(modeArgs[0])\n", stderr)

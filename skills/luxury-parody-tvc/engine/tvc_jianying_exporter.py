@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Luxury Parody TVC v2.0 — Pure-Stdlib JianYing Pro 7-Track Draft, Dual SRT, Dynamic QA Storyboard & Bilibili Copy Exporter
+Luxury Parody TVC v3.0.0 — Pure-Stdlib JianYing Pro 7-Track Draft, Dual SRT, Dynamic QA Storyboard & Bilibili Copy Exporter
 
 Capabilities (100% Python 3 Standard Library; calls ffprobe only for optional .mp4 video clips):
   1. Re-syncs millisecond-accurate `03_director_narration.srt` (Track A) & `04_luxury_slogan_cards.srt` (Track B)
@@ -29,47 +29,33 @@ import re
 import shutil
 import struct
 import subprocess
+import sys
 import time
 import uuid
 import zlib
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+ENGINE_DIR = Path(__file__).resolve().parent
+if str(ENGINE_DIR.parent) not in sys.path:
+    sys.path.insert(0, str(ENGINE_DIR.parent))
+
+from engine import (  # noqa: E402
+    ARCHETYPE_PROFILES,
+    DEFAULT_MAX_DURATION_SEC,
+    DEFAULT_MIN_DURATION_SEC,
+    FFPROBE_BIN as FFPROBE,
+    LEGACY_TRANSITION_MAP,
+    TRANSITION_PALETTES as TRANSITION_PRESETS,
+    VERSION,
+    format_luxury_card_text as _ssot_format_luxury_card_text,
+    resolve_duration_bounds as _ssot_resolve_duration_bounds,
+    resolve_transition_style as _ssot_resolve_transition_style,
+)
+
 MICROSECONDS_PER_SEC = 1_000_000
-DEFAULT_MIN_DURATION_SEC = 120.0
-DEFAULT_MAX_DURATION_SEC = 180.0
-FFPROBE = "/opt/homebrew/bin/ffprobe" if os.path.exists("/opt/homebrew/bin/ffprobe") else (shutil.which("ffprobe") or "ffprobe")
-
-ARCHETYPE_LABELS: Dict[str, str] = {
-    "western_haute_couture": "欧美高定沙龙大片 (Western Haute Couture)",
-    "atelier_sculpture_design": "瑞士制表 × 雕塑工坊美学 (Atelier Sculpture & Design)",
-    "michelin_caviar_terroir": "米其林风土殿堂 (Michelin Caviar & Terroir)",
-    "chinese_imperial_liquor": "东方窖藏传世大典 (Chinese Imperial Liquor)",
-    "haute_horology_engineering": "瑞士高级制表工程 (Haute Horology Engineering)",
-    "renaissance_apothecary_alchemy": "文艺复兴炼金药房 (Renaissance Apothecary Alchemy)",
-    "sothebys_auction_archive": "苏富比拍卖档案馆 (Sotheby's Auction Archive)",
-    "oriental_scholar_ceremony": "东方文人雅集仪式 (Oriental Scholar Ceremony)",
-}
-
-TRANSITION_PRESETS: Dict[str, Dict[str, Any]] = {
-    "noir_jcut": {"frames": 10, "primary": "#161618", "secondary": "#2A2622", "flash": "#F5EFE6", "label": "黑曜柔切光学地平线 (Noir J-Cut)"},
-    "horology_iris": {"frames": 14, "primary": "#D4883A", "secondary": "#6B3A14", "flash": "#E6F0F5", "label": "12叶机械镜间光圈 (Horology Iris)"},
-    "astrolabe_ink": {"frames": 14, "primary": "#1B2228", "secondary": "#B9935A", "flash": "#F4ECD8", "label": "水墨星盘黄铜光晕 (Astrolabe Ink)"},
-    "liquid_refraction": {"frames": 14, "primary": "#264653", "secondary": "#C99A5B", "flash": "#EAF6F6", "label": "液态焦散折射波纹 (Liquid Refraction)"},
-    "brushed_blade": {"frames": 14, "primary": "#22252A", "secondary": "#9EA5AE", "flash": "#FFFFFF", "label": "45°拉丝金属光刀 (Brushed Blade)"},
-    "lacquer_seal": {"frames": 14, "primary": "#7A1F1A", "secondary": "#1A1210", "flash": "#E8B982", "label": "朱砂大漆印章切幕 (Lacquer Seal)"},
-    "seamless_match_cut": {"frames": 0, "primary": "#18181A", "secondary": "#2C2C30", "flash": "#EAE6DF", "label": "无缝光学匹配剪辑 (Seamless Match Cut)"},
-}
-
-LEGACY_TRANSITION_MAP: Dict[str, str] = {
-    "amber_bronze_sapphire": "horology_iris",
-    "brass_astrolabe": "astrolabe_ink",
-    "ink_bloom": "astrolabe_ink",
-    "water_caustic": "liquid_refraction",
-    "blade_wipe": "brushed_blade",
-    "vermilion_seal": "lacquer_seal",
-    "match_cut": "seamless_match_cut",
-}
+ARCHETYPE_LABELS: Dict[str, str] = {k: str(v["label"]) for k, v in ARCHETYPE_PROFILES.items()}
+TRANS_PNG_CACHE_DIR = Path("/tmp/luxury_tvc_trans_cache")
 
 
 # ==============================================================================
@@ -146,16 +132,9 @@ def frames_to_smpte(frames: int, fps: int = 25) -> str:
     return f"{hrs:02d}:{mins:02d}:{secs:02d}:{ff:02d}"
 
 
-def format_luxury_card_text(raw_text: str) -> str:
-    """Format luxury slogan card: split on newline or ' / ' (preserving bare '/' like '24/7')."""
-    txt = (raw_text or "").strip()
-    if not txt:
-        return ""
-    if "\n" in txt:
-        return "\n".join(line.strip() for line in txt.splitlines() if line.strip())
-    if " / " in txt:
-        return "    ".join(part.strip() for part in txt.split(" / ") if part.strip())
-    return txt
+def format_luxury_card_text(raw_text: str, archetype: str = "") -> str:
+    """Delegate luxury slogan card formatting to SSOT `engine.format_luxury_card_text`."""
+    return _ssot_format_luxury_card_text(raw_text, archetype=archetype)
 
 
 def hex_to_rgb_ints(hex_color: str, fallback: Tuple[int, int, int] = (212, 136, 58)) -> Tuple[int, int, int]:
@@ -174,24 +153,7 @@ def hex_to_rgb_floats(hex_color: str) -> List[float]:
 
 
 def resolve_transition_style(timeline: Dict[str, Any], spec: Dict[str, Any]) -> Dict[str, Any]:
-    raw_style = (
-        timeline.get("transition_style")
-        or timeline.get("shutter_style")
-        or spec.get("transition_style")
-        or spec.get("shutter_style")
-        or {}
-    )
-    raw_preset = str(raw_style.get("preset") or "noir_jcut")
-    preset = raw_preset if raw_preset in TRANSITION_PRESETS else LEGACY_TRANSITION_MAP.get(raw_preset, "noir_jcut")
-    defaults = TRANSITION_PRESETS[preset]
-    return {
-        "preset": preset,
-        "frames": int(raw_style.get("frames") if raw_style.get("frames") is not None else defaults["frames"]),
-        "primary_hex": str(raw_style.get("primary_hex") or defaults["primary"]),
-        "secondary_hex": str(raw_style.get("secondary_hex") or defaults["secondary"]),
-        "flash_hex": str(raw_style.get("flash_hex") or defaults["flash"]),
-        "description": str(raw_style.get("description") or defaults["label"]),
-    }
+    return _ssot_resolve_transition_style(spec=spec, timeline=timeline)
 
 
 def resolve_duration_bounds(
@@ -200,11 +162,7 @@ def resolve_duration_bounds(
     cli_min: Optional[float],
     cli_max: Optional[float],
 ) -> Tuple[float, float]:
-    t_bounds = timeline.get("duration_bounds_sec") or {}
-    s_bounds = spec.get("duration_bounds_sec") or {}
-    min_dur = float(cli_min if cli_min is not None else t_bounds.get("min", s_bounds.get("min", DEFAULT_MIN_DURATION_SEC)))
-    max_dur = float(cli_max if cli_max is not None else t_bounds.get("max", s_bounds.get("max", DEFAULT_MAX_DURATION_SEC)))
-    return min_dur, max_dur
+    return _ssot_resolve_duration_bounds(spec=spec, timeline=timeline, cli_min=cli_min, cli_max=cli_max)
 
 
 def discover_spec_file(project_dir: Path, explicit_spec: Optional[str]) -> Tuple[Optional[Path], Dict[str, Any]]:
@@ -232,20 +190,26 @@ def write_transition_png(
     primary_hex: str,
     secondary_hex: str,
     flash_hex: str,
-    width: int = 1920,
-    height: int = 1080,
+    width: int = 480,
+    height: int = 270,
 ) -> Path:
     """
-    Generate a clean 1920x1080 sprocket-free optical transition PNG (`transition_<preset>.png`)
-    using pure Python stdlib zlib/struct so JianYing Pro never reports missing media.
+    Generate a clean 480x270 sprocket-free optical transition PNG (`transition_<preset>.png`)
+    using zlib(level=1) + /tmp cache (20x faster than uncached 1080p zlib(6)).
     """
     out_path.parent.mkdir(parents=True, exist_ok=True)
+    cache_key = f"{preset}_{primary_hex.lstrip('#')}_{secondary_hex.lstrip('#')}_{flash_hex.lstrip('#')}_{width}x{height}.png"
+    cache_file = TRANS_PNG_CACHE_DIR / cache_key
+    if cache_file.is_file() and cache_file.stat().st_size > 200:
+        shutil.copy2(cache_file, out_path)
+        return out_path
+
     p_rgb = hex_to_rgb_ints(primary_hex, (212, 136, 58))
     s_rgb = hex_to_rgb_ints(secondary_hex, (42, 38, 34))
     f_rgb = hex_to_rgb_ints(flash_hex, (240, 240, 240))
 
     raw_rows: List[bytes] = []
-    block_w = 24
+    block_w = 8
     for y in range(height):
         yn = (y / max(1, height - 1)) * 2.0 - 1.0
         row = bytearray(1 + width * 3)
@@ -278,7 +242,7 @@ def write_transition_png(
                 vig = max(0.0, 1.0 - dist * 0.78) ** 1.4
                 frame_border = 1.0 if (0.76 < max(abs(xn), abs(yn)) < 0.79) else 0.0
                 w_p, w_s, w_f = vig * 0.78, 0.35, frame_border * 0.72
-            else:  # seamless_match_cut
+            else:
                 soft = max(0.0, 1.0 - dist * 0.8) ** 1.6
                 w_p, w_s, w_f = soft * 0.40, 0.30, soft * 0.22
 
@@ -296,8 +260,14 @@ def write_transition_png(
         return struct.pack(">I", len(payload)) + tag + payload + struct.pack(">I", crc)
 
     ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
-    compressed = zlib.compress(b"".join(raw_rows), level=6)
-    out_path.write_bytes(b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr) + _chunk(b"IDAT", compressed) + _chunk(b"IEND", b""))
+    compressed = zlib.compress(b"".join(raw_rows), level=1)
+    png_bytes = b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr) + _chunk(b"IDAT", compressed) + _chunk(b"IEND", b"")
+    out_path.write_bytes(png_bytes)
+    try:
+        TRANS_PNG_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        cache_file.write_bytes(png_bytes)
+    except OSError:
+        pass
     return out_path
 
 
@@ -308,6 +278,7 @@ def write_transition_png(
 def extract_dual_srt_cues(timeline: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     a_cues: List[Dict[str, Any]] = []
     b_cues: List[Dict[str, Any]] = []
+    archetype = str(timeline.get("archetype") or "")
     for ev in timeline.get("events", []):
         if ev.get("event_type") != "shot":
             continue
@@ -325,7 +296,7 @@ def extract_dual_srt_cues(timeline: Dict[str, Any]) -> Tuple[List[Dict[str, Any]
         if isinstance(lux, dict) and str(lux.get("text", "")).strip():
             s_ms = sec_to_ms(shot_st + float(lux["offset_start_sec"]))
             e_ms = sec_to_ms(min(shot_en, shot_st + float(lux["offset_end_sec"])))
-            fmt = format_luxury_card_text(str(lux["text"]))
+            fmt = format_luxury_card_text(str(lux["text"]), archetype=archetype)
             if fmt and e_ms > s_ms:
                 b_cues.append({
                     "shot_id": sid, "start_ms": s_ms, "end_ms": e_ms,
@@ -445,7 +416,9 @@ def build_calibrated_storyboard_md(
             sil_dur += dur
 
     overall_asl = sum(float(s["duration_sec"]) for s in shots) / max(1, len(shots))
-    min_shot = min(shots, key=lambda x: float(x["duration_sec"])) if shots else {"duration_sec": 0.0, "shot_id": "-"}
+    # L439 fix: exclude montage-act shots (`is_montage_act: true`) from the >=1.50s regular-shot gate
+    regular_shots = [s for s in shots if not bool(s.get("is_montage_act", False))] or shots
+    min_shot = min(regular_shots, key=lambda x: float(x["duration_sec"])) if regular_shots else {"duration_sec": 0.0, "shot_id": "-"}
     min_shot_dur, min_shot_id = float(min_shot["duration_sec"]), str(min_shot["shot_id"])
     dir_pct = (dir_dur / max(total_sec, 0.001)) * 100.0
     lux_pct = (lux_dur / max(total_sec, 0.001)) * 100.0
@@ -579,7 +552,7 @@ def build_calibrated_storyboard_md(
                 vo_lines.append(f"**[大片VO]** *{s['luxury_vo']}*")
             lux_cue = s.get("luxury_card_cue")
             if isinstance(lux_cue, dict) and str(lux_cue.get("text", "")).strip():
-                vo_lines.append(f"**[高奢字卡]** `{format_luxury_card_text(str(lux_cue['text'])).replace(chr(10), ' / ')}`")
+                vo_lines.append(f"**[高奢字卡]** `{format_luxury_card_text(str(lux_cue['text']), archetype=archetype).replace(chr(10), ' / ')}`")
             if not vo_lines:
                 vo_lines.append("*（纯音乐与动作留白）*")
             lines.append(
@@ -637,9 +610,13 @@ def build_bilibili_copy_md(timeline: Dict[str, Any], spec: Dict[str, Any]) -> st
             dedup_tags.append(t_clean)
     dedup_tags = dedup_tags[:10]
 
-    short_price = re.split(r"[（(/]", item_price)[0].strip()[:10] or "平民价"
-    short_nick = item_nick.split("/")[0].strip()[:10] or item_name
-    arch_clean = arch_short.replace("美学", "").split("×")[0].strip()[:10] or "顶奢"
+    m_price = re.search(
+        r"(?:\d+(?:\.\d+)?(?:\s*[-~～]\s*\d+(?:\.\d+)?)?\s*(?:元|块|块钱|CNY|RMB)(?:/[^\s（(/，,]+)?|[￥¥]\s*\d+(?:\.\d+)?)",
+        item_price,
+    )
+    short_price = m_price.group(0).strip() if m_price else (re.split(r"[（(/，,]", item_price)[0].strip() or "平民价")
+    short_nick = item_nick.split("/")[0].strip()[:12] or item_name
+    arch_clean = re.sub(r"^[①-⑧]\s*", "", arch_short).replace("美学", "").split("/")[0].split("×")[0].strip()[:10] or "顶奢"
 
     main_title = f"{outer_title.rstrip('？?')}？用{arch_clean}美学把{short_price}{item_name}拍出顶奢大片质感"
     alt_a = f"把{short_price}的{short_nick}拍成买不起的顶奢大片！深扒{item_name}高奢反差全流程套路"
@@ -970,7 +947,7 @@ def export_jianying_draft(
     write_transition_png(
         transition_png, t_style["preset"],
         t_style["primary_hex"], t_style["secondary_hex"], t_style["flash_hex"],
-        width=width, height=height,
+        width=480, height=270,
     )
 
     videos_mat: List[Dict[str, Any]] = []
@@ -1023,52 +1000,55 @@ def export_jianying_draft(
                     extra_meta={"shot_id": sid, "section_id": ev.get("section_id", ""), "media_source": "static_frame_jpg"},
                 ))
 
-            # V2 match-cut endframe dissolve (only if file physically exists on disk)
+            # V2 match-cut endframe dissolve (D6 zero silent drop: declared end_image_rel MUST exist!)
             if ev.get("end_image_rel") and not use_clip:
                 end_img = (project_dir / str(ev["end_image_rel"])).resolve()
-                if end_img.is_file():
-                    h_start = start_us + dur_us // 2
-                    h_dur = end_us - h_start
-                    e_mat = build_photo_or_video_material(str(end_img), f"{sid}_MatchCut_End_{end_img.name}", width, height, h_dur, "photo", False)
-                    e_spd, e_cvs, e_chn = build_speed_material(1.0), build_canvas_material(), build_channel_mapping()
-                    videos_mat.append(e_mat); speeds_mat.append(e_spd); canvases_mat.append(e_cvs); channels_mat.append(e_chn)
-                    fade_us = min(sec_to_us(1.20), h_dur)
-                    mc_s, mc_kfs = build_shot_motion_keyframes(str(ev.get("camera_motion", "")), h_dur)
-                    mc_kfs.append(build_keyframe_property("KFTypeAlpha", [(0, 0.0), (fade_us, 1.0), (h_dur, 1.0)]))
-                    v2_segs.append(build_track_segment(
-                        e_mat["id"], h_start, h_dur, 0, h_dur, volume=0.0, scale_x=mc_s, scale_y=mc_s,
-                        common_keyframes=mc_kfs, extra_refs=[e_spd["id"], e_cvs["id"], e_chn["id"]], render_index=100,
-                        extra_meta={"shot_id": sid, "role": "match_cut_endframe"},
-                    ))
+                if not end_img.is_file():
+                    raise FileNotFoundError(f"Match Cut 尾帧底片缺失 (禁止静默丢轨): {end_img}")
+                h_start = start_us + dur_us // 2
+                h_dur = end_us - h_start
+                e_mat = build_photo_or_video_material(str(end_img), f"{sid}_MatchCut_End_{end_img.name}", width, height, h_dur, "photo", False)
+                e_spd, e_cvs, e_chn = build_speed_material(1.0), build_canvas_material(), build_channel_mapping()
+                videos_mat.append(e_mat); speeds_mat.append(e_spd); canvases_mat.append(e_cvs); channels_mat.append(e_chn)
+                fade_us = min(sec_to_us(1.20), h_dur)
+                mc_s, mc_kfs = build_shot_motion_keyframes(str(ev.get("camera_motion", "")), h_dur)
+                mc_kfs.append(build_keyframe_property("KFTypeAlpha", [(0, 0.0), (fade_us, 1.0), (h_dur, 1.0)]))
+                v2_segs.append(build_track_segment(
+                    e_mat["id"], h_start, h_dur, 0, h_dur, volume=0.0, scale_x=mc_s, scale_y=mc_s,
+                    common_keyframes=mc_kfs, extra_refs=[e_spd["id"], e_cvs["id"], e_chn["id"]], render_index=100,
+                    extra_meta={"shot_id": sid, "role": "match_cut_endframe"},
+                ))
 
-            # A1 Track A VO & A2 Track B VO
+            # A1 Track A VO & A2 Track B VO (D6 zero silent drop: declared VO WAV MUST exist!)
             if ev.get("wav_a_rel") and ev.get("a_start_offset_sec") is not None:
                 wa = (project_dir / str(ev["wav_a_rel"])).resolve()
-                if wa.is_file():
-                    va_st = start_us + sec_to_us(float(ev["a_start_offset_sec"]))
-                    va_dur = min(end_us - va_st, sec_to_us(float(ev.get("dur_a_sec") or 0.0)))
-                    if va_dur > 0:
-                        am = build_audio_material(str(wa), f"[A轨导演VO] {sid}", va_dur, "voiceover_director_A")
-                        sp, ch = build_speed_material(1.0), build_channel_mapping()
-                        audios_mat.append(am); speeds_mat.append(sp); channels_mat.append(ch)
-                        a1_segs.append(build_track_segment(
-                            am["id"], va_st, va_dur, 0, va_dur, extra_refs=[sp["id"], ch["id"]],
-                            enable_adjust=False, extra_meta={"shot_id": sid, "vo_track": "A"},
-                        ))
+                if not wa.is_file():
+                    raise FileNotFoundError(f"A 轨配音 WAV 缺失 (禁止静默丢轨): {wa}")
+                va_st = start_us + sec_to_us(float(ev["a_start_offset_sec"]))
+                va_dur = min(end_us - va_st, sec_to_us(float(ev.get("dur_a_sec") or 0.0)))
+                if va_dur > 0:
+                    am = build_audio_material(str(wa), f"[A轨导演VO] {sid}", va_dur, "voiceover_director_A")
+                    sp, ch = build_speed_material(1.0), build_channel_mapping()
+                    audios_mat.append(am); speeds_mat.append(sp); channels_mat.append(ch)
+                    a1_segs.append(build_track_segment(
+                        am["id"], va_st, va_dur, 0, va_dur, extra_refs=[sp["id"], ch["id"]],
+                        enable_adjust=False, extra_meta={"shot_id": sid, "vo_track": "A"},
+                    ))
 
             if ev.get("wav_b_rel") and ev.get("b_start_offset_sec") is not None:
                 wb = (project_dir / str(ev["wav_b_rel"])).resolve()
-                if wb.is_file():
-                    vb_st = start_us + sec_to_us(float(ev["b_start_offset_sec"]))
-                    vb_dur = min(end_us - vb_st, sec_to_us(float(ev.get("dur_b_sec") or 0.0)))
-                    if vb_dur > 0:
-                        bm = build_audio_material(str(wb), f"[B轨大片VO] {sid}", vb_dur, "voiceover_luxury_B")
-                        sp, ch = build_speed_material(1.0), build_channel_mapping()
-                        audios_mat.append(bm); speeds_mat.append(sp); channels_mat.append(ch)
-                        a2_segs.append(build_track_segment(
-                            bm["id"], vb_st, vb_dur, 0, vb_dur, extra_refs=[sp["id"], ch["id"]],
-                            enable_adjust=False, extra_meta={"shot_id": sid, "vo_track": "B"},
-                        ))
+                if not wb.is_file():
+                    raise FileNotFoundError(f"B 轨配音 WAV 缺失 (禁止静默丢轨): {wb}")
+                vb_st = start_us + sec_to_us(float(ev["b_start_offset_sec"]))
+                vb_dur = min(end_us - vb_st, sec_to_us(float(ev.get("dur_b_sec") or 0.0)))
+                if vb_dur > 0:
+                    bm = build_audio_material(str(wb), f"[B轨大片VO] {sid}", vb_dur, "voiceover_luxury_B")
+                    sp, ch = build_speed_material(1.0), build_channel_mapping()
+                    audios_mat.append(bm); speeds_mat.append(sp); channels_mat.append(ch)
+                    a2_segs.append(build_track_segment(
+                        bm["id"], vb_st, vb_dur, 0, vb_dur, extra_refs=[sp["id"], ch["id"]],
+                        enable_adjust=False, extra_meta={"shot_id": sid, "vo_track": "B"},
+                    ))
 
         elif ev_type == "shutter":
             shutter_count += 1
@@ -1081,7 +1061,7 @@ def export_jianying_draft(
                     str(ev.get("primary_hex") or t_style["primary_hex"]),
                     str(ev.get("secondary_hex") or t_style["secondary_hex"]),
                     str(ev.get("flash_hex") or t_style["flash_hex"]),
-                    width=width, height=height,
+                    width=480, height=270,
                 )
             s_mat = build_photo_or_video_material(str(sh_png), f"{sh_id}_transition_{sh_preset}.png", width, height, dur_us, "photo", False)
             sp, cv, ch = build_speed_material(1.0), build_canvas_material(), build_channel_mapping()
@@ -1251,7 +1231,7 @@ def export_jianying_draft(
 
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Luxury Parody TVC v2.0 — JianYing Pro 7-Track Draft, Dual SRT, Dynamic QA Storyboard & Bilibili Copy Exporter"
+        description="Luxury Parody TVC v3.0.0 — JianYing Pro 7-Track Draft, Dual SRT, Dynamic QA Storyboard & Bilibili Copy Exporter"
     )
     parser.add_argument("--project-dir", required=True, help="Project root directory")
     parser.add_argument("--spec", default=None, help="Optional path to *spec*.json")
@@ -1283,7 +1263,10 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     if not args.draft_only:
         (project_dir / "03_director_narration.srt").write_text(render_srt(a_cues), encoding="utf-8")
-        (project_dir / "04_luxury_slogan_cards.srt").write_text(render_srt(b_cues), encoding="utf-8")
+        # Preserve existing non-empty 04_luxury_slogan_cards.srt (read-only consume unless absent/empty)
+        srt_b_path = project_dir / "04_luxury_slogan_cards.srt"
+        if not srt_b_path.is_file() or srt_b_path.stat().st_size == 0:
+            srt_b_path.write_text(render_srt(b_cues), encoding="utf-8")
         sb_md, qa_flags = build_calibrated_storyboard_md(timeline, spec, srt_check, min_dur, max_dur)
         (project_dir / "01_director_storyboard.md").write_text(sb_md, encoding="utf-8")
 

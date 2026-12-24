@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Luxury Parody TVC Studio v2.0.0 — Sandbox-Safe Swift Compiler Cache & Render Orchestrator.
+"""Luxury Parody TVC Studio v3.0.0 — Sandbox-Safe Swift Compiler Cache & Render Orchestrator.
 
 Zero external pip dependencies (Python 3 stdlib only).
 - Always forces TMPDIR=/tmp and swiftc -module-cache-path /tmp/luxury_tvc_swift_cache
   so Standard Sandbox execution NEVER hits /var/folders permission errors.
 - Caches compiled binary by SHA-256 of tvc_render_engine.swift in
-  /tmp/luxury_tvc_engine_v2/tvc_render_<sha12> for instant 0s cross-project reuse.
-- Pre-extracts any native I2V clips in assets/clips/<SID>.mp4 into
-  _tmp_clip_frames/<SID>/frame_%04d.jpg @ 25fps and updates timeline_25fps.json.
+  /tmp/luxury_tvc_engine_v3/tvc_render_<sha12> for instant 0s cross-project reuse.
+- Default sandbox profile: 6 workers x libx264 -preset veryfast -crf 17 -threads 2
+  (auto-probes h264_videotoolbox in 50ms when running outside sandbox).
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ from typing import Any, Dict, List, Optional
 
 ENGINE_DIR = Path(__file__).resolve().parent
 SWIFT_SRC = ENGINE_DIR / "tvc_render_engine.swift"
-CACHE_DIR = Path("/tmp/luxury_tvc_engine_v2")
+CACHE_DIR = Path("/tmp/luxury_tvc_engine_v3")
 SWIFT_MODULE_CACHE = Path("/tmp/luxury_tvc_swift_cache")
 
 
@@ -278,7 +278,7 @@ def mux_final_mp4(project_dir: Path, timeline_path: Path, spec_path: Optional[Pa
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Luxury Parody TVC v2.0.0 — Sandbox-Safe Swift Render Compiler & Orchestrator"
+        description="Luxury Parody TVC v3.0.0 — Sandbox-Safe Swift Render Compiler & Orchestrator"
     )
     parser.add_argument("--compile-only", action="store_true", help="Compile & cache Swift engine binary only")
     parser.add_argument("--force-rebuild", action="store_true", help="Force recompile ignoring SHA-256 cache")
@@ -295,11 +295,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_rv = sub.add_parser("render-video", help="Render 1080p25 visual MP4 (and optionally mux master audio)")
     add_common(p_rv)
-    p_rv.add_argument("--workers", type=int, default=8)
+    p_rv.add_argument("--workers", type=int, default=6)
+    p_rv.add_argument("--encoder", choices=("auto", "hw", "sw"), default="auto")
     p_rv.add_argument("--mux", action="store_true", help="Mux with assets/audio/master_14lufs.m4a")
 
-    p_ec = sub.add_parser("compose-endcard", help="Compose deterministic CoreGraphics vector brand endcard")
+    p_ec = sub.add_parser("compose-endcard", help="Compose deterministic CoreGraphics vector brand endcard (requires *_bg.jpg)")
     add_common(p_ec)
+    p_ec.add_argument("--allow-inplace-endcard", action="store_true", help="Allow composing onto existing S_last.jpg if *_bg.jpg is absent")
 
     p_cv = sub.add_parser("render-covers", help="Render 16:9 and 4:3 Bilibili covers (safe-zone verified)")
     add_common(p_cv)
@@ -316,7 +318,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_all = sub.add_parser("render-all", help="Full pipeline: optional endcard -> 1080p25 video -> lossless mux -> dual covers")
     add_common(p_all)
-    p_all.add_argument("--workers", type=int, default=8)
+    p_all.add_argument("--workers", type=int, default=6)
+    p_all.add_argument("--encoder", choices=("auto", "hw", "sw"), default="auto")
     p_all.add_argument("--force-endcard", action="store_true", help="Compose endcard even if S_last_bg.jpg is absent")
     p_all.add_argument("--cover-prefix", default=None, help="Optional output filename stem prefix for covers")
 
@@ -343,13 +346,16 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     if args.command == "render-video":
         pre_extract_clips(project_dir, timeline_path)
-        run_engine(bin_path, project_dir, ["--all", str(args.workers)], args.timeline, spec_arg)
+        run_engine(bin_path, project_dir, ["--encoder", args.encoder, "--all", str(args.workers)], args.timeline, spec_arg)
         if args.mux:
             mux_final_mp4(project_dir, timeline_path, spec_path)
         return 0
 
     if args.command == "compose-endcard":
-        run_engine(bin_path, project_dir, ["--compose-endcard"], args.timeline, spec_arg)
+        extra = ["--compose-endcard"]
+        if args.allow_inplace_endcard:
+            extra.append("--allow-inplace-endcard")
+        run_engine(bin_path, project_dir, extra, args.timeline, spec_arg)
         return 0
 
     if args.command == "render-covers":
@@ -372,14 +378,18 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.command == "render-all":
         timeline_data = load_json(timeline_path)
         last_sid = find_last_shot_id(timeline_data)
-        bg_plate = project_dir / "assets" / "frames" / f"{last_sid}_bg.jpg"
-        if bg_plate.is_file() or args.force_endcard:
+        last_ev = next((ev for ev in reversed(timeline_data.get("events", [])) if ev.get("event_type") == "shot"), {})
+        bg_rel = last_ev.get("bg_image_rel") or f"assets/frames/{last_sid}_bg.jpg"
+        bg_plate = project_dir / str(bg_rel)
+        if bg_plate.is_file():
             run_engine(bin_path, project_dir, ["--compose-endcard"], args.timeline, spec_arg)
+        elif args.force_endcard:
+            run_engine(bin_path, project_dir, ["--compose-endcard", "--allow-inplace-endcard"], args.timeline, spec_arg)
         else:
             print(f"[tvc_compile_renderer] {bg_plate.name} not present (and --force-endcard not set) -> preserving existing endcard frame")
 
         pre_extract_clips(project_dir, timeline_path)
-        run_engine(bin_path, project_dir, ["--all", str(args.workers)], args.timeline, spec_arg)
+        run_engine(bin_path, project_dir, ["--encoder", args.encoder, "--all", str(args.workers)], args.timeline, spec_arg)
         mux_final_mp4(project_dir, timeline_path, spec_path)
 
         cover_args = ["--render-covers"]

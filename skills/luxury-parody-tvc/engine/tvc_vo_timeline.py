@@ -1,22 +1,24 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Luxury Parody TVC Studio v2.0.0 — Voiceover Brief Generator & Frame-Accurate 25fps Timeline Sync CLI.
+Luxury Parody TVC Studio v3.0.0 — Voiceover Brief Generator & Frame-Accurate 25fps Timeline Sync CLI.
 Pure Python 3 standard library only (calls /opt/homebrew/bin/ffmpeg & /opt/homebrew/bin/ffprobe via subprocess).
 
 Subcommands:
-  prepare-brief  Generate redub_kit/cues_manifest.json & redub_kit/00_GEMINI_APP_VO_BRIEF.md
-  sync-timeline  Normalize/trim VO WAVs, build v2.0 timeline_25fps.json & 0ms-overlap dual-track SRTs
+  prepare-brief  Generate redub_kit/cues_manifest.json, briefs & v2.1 dispatch_manifest_vo.json
+  sync-timeline  Normalize/trim VO WAVs, build v3.0 timeline_25fps.json & 0ms-overlap dual-track SRTs
 """
 
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import json
 import math
 import re
 import subprocess
 import sys
+import wave
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -25,17 +27,24 @@ if str(ENGINE_DIR.parent) not in sys.path:
     sys.path.insert(0, str(ENGINE_DIR.parent))
 
 from engine import (  # noqa: E402
-    ARCHETYPE_METADATA,
+    ARCHETYPE_PROFILES as ARCHETYPE_METADATA,
     FFMPEG_BIN,
     FFPROBE_BIN,
     FPS,
+    TRANSITION_PALETTES,
     VERSION,
+    extract_short_topic,
+    format_luxury_card_text,
     match_polyphones,
     resolve_duration_bounds,
     resolve_transition_style,
+    strip_trailing_punct,
+    update_dispatch_manifest,
 )
 
 AUDIO_EXTS = (".wav", ".mp3", ".m4a", ".aiff", ".aac", ".flac", ".ogg")
+MAX_TOTAL_ATEMPO = 1.08
+WARN_EXCESS_SEC = 3.0
 
 
 def _resolve_spec_path(spec_arg: str, project_dir: Path) -> Path:
@@ -59,17 +68,23 @@ def detect_luxury_lang(text: str, explicit_lang: Optional[str] = None) -> str:
 
 
 def probe_audio_info(path: Path) -> Dict[str, Any]:
+    """Fast-path pure-stdlib wave.open() (~0.2ms/file vs ~50ms/file ffprobe); falls back to ffprobe for non-WAV."""
+    if path.suffix.lower() == ".wav":
+        try:
+            with wave.open(str(path), "rb") as wf:
+                sr = wf.getframerate()
+                ch = wf.getnchannels()
+                sw = wf.getsampwidth()
+                nf = wf.getnframes()
+                comptype = wf.getcomptype()
+                dur = nf / float(max(1, sr))
+                codec = f"pcm_s{sw * 8}le" if comptype == "NONE" else comptype.lower()
+                return {"duration": dur, "codec_name": codec, "sample_rate": sr, "channels": ch}
+        except (wave.Error, EOFError, OSError):
+            pass
+
     out = subprocess.check_output(
-        [
-            FFPROBE_BIN,
-            "-v",
-            "error",
-            "-show_format",
-            "-show_streams",
-            "-of",
-            "json",
-            str(path),
-        ],
+        [FFPROBE_BIN, "-v", "error", "-show_format", "-show_streams", "-of", "json", str(path)],
         stdin=subprocess.DEVNULL,
         text=True,
     )
@@ -86,30 +101,16 @@ def probe_audio_info(path: Path) -> Dict[str, Any]:
 
 
 def probe_duration(path: Path) -> float:
-    out = subprocess.check_output(
-        [
-            FFPROBE_BIN,
-            "-v",
-            "error",
-            "-show_entries",
-            "format=duration",
-            "-of",
-            "default=noprint_wrappers=1:nokey=1",
-            str(path),
-        ],
-        stdin=subprocess.DEVNULL,
-        text=True,
-    ).strip()
-    try:
-        return float(out)
-    except ValueError:
-        return 0.0
+    return float(probe_audio_info(path).get("duration") or 0.0)
 
 
 def normalize_and_trim_wav(src_audio: Path, dst_wav: Path) -> float:
-    """Trim leading/trailing silence and convert to 48kHz 2ch pcm_s16le atomically."""
+    """
+    Trim leading/trailing silence safely (-55dB reverse threshold + 0.12s apad tail cushion
+    to prevent final-syllable clipping) and convert to 48kHz 2ch pcm_s16le atomically.
+    """
     dst_wav.parent.mkdir(parents=True, exist_ok=True)
-    tmp_wav = dst_wav.with_suffix(".tmp.wav")
+    tmp_wav = dst_wav.with_name(f".{dst_wav.stem}.norm_tmp.wav")
     subprocess.run(
         [
             FFMPEG_BIN,
@@ -122,8 +123,9 @@ def normalize_and_trim_wav(src_audio: Path, dst_wav: Path) -> float:
             "-af",
             "silenceremove=start_periods=1:start_duration=0.02:start_threshold=-45dB,"
             "areverse,"
-            "silenceremove=start_periods=1:start_duration=0.04:start_threshold=-45dB,"
-            "areverse",
+            "silenceremove=start_periods=1:start_duration=0.04:start_threshold=-55dB,"
+            "areverse,"
+            "apad=pad_dur=0.12",
             "-ar",
             "48000",
             "-ac",
@@ -146,6 +148,8 @@ def normalize_and_trim_wav(src_audio: Path, dst_wav: Path) -> float:
                 "error",
                 "-i",
                 str(src_audio),
+                "-af",
+                "apad=pad_dur=0.12",
                 "-ar",
                 "48000",
                 "-ac",
@@ -163,9 +167,9 @@ def normalize_and_trim_wav(src_audio: Path, dst_wav: Path) -> float:
 
 
 def apply_atempo_inplace(wav_path: Path, factor: float) -> float:
-    """Apply conservative FFmpeg atempo (clamped [0.95, 1.15]) atomically and return new duration."""
-    f = max(0.95, min(1.15, float(factor)))
-    tmp_wav = wav_path.with_suffix(".atempo.tmp.wav")
+    """Apply conservative single-pass FFmpeg atempo (hard-capped at [0.95, 1.08]) atomically."""
+    f = max(0.95, min(MAX_TOTAL_ATEMPO, float(factor)))
+    tmp_wav = wav_path.with_name(f".{wav_path.stem}.atempo_tmp.wav")
     subprocess.run(
         [
             FFMPEG_BIN,
@@ -203,12 +207,6 @@ def find_candidate_audio(search_dir: Path, cue_id: str) -> Optional[Path]:
     return None
 
 
-def strip_trailing_punct(text: str) -> str:
-    cleaned = text.strip()
-    cleaned = re.sub(r"[。！？；，、,.!?;:：—…~～]+$", "", cleaned)
-    return cleaned.strip()
-
-
 def split_director_phrases(text: str, max_chars: int = 16) -> List[str]:
     if not text:
         return []
@@ -227,22 +225,6 @@ def split_director_phrases(text: str, max_chars: int = 16) -> List[str]:
             phrases.append(p[:mid].strip())
             phrases.append(p[mid:].strip())
     return [p for p in phrases if p]
-
-
-def format_luxury_card_text(card_text: str) -> str:
-    """
-    Format luxury card text for SRT display.
-    Splits ONLY on explicit newline or `' / '` (spaces around slash) so tokens like `'24/7'` or `'1/100'` stay intact.
-    """
-    if not card_text:
-        return ""
-    lines: List[str] = []
-    for raw_line in card_text.split("\n"):
-        for part in raw_line.split(" / "):
-            p = part.strip()
-            if p:
-                lines.append(p)
-    return "\n".join(lines)
 
 
 def ms_to_srt_ts(ms: int) -> str:
@@ -448,7 +430,8 @@ def cmd_prepare_brief(args: argparse.Namespace) -> int:
             f"- **唯一允许输出目录**：`{new_vo_dir}`（严禁写入任何临时系统目录，所有音频必须落盘为绝对路径 `{new_vo_dir}/<cue_id>.wav`）。",
             f"- **配音清单元数据**：`{manifest_path}`。",
             f"- **轨道分布**：总计 **{len(cues)} 条**（{track_summary}）；本任务书包含 **{len(batch_cues)} 条**。",
-            "- **干声红线**：只生成纯净人声干声（WAV/MP3/M4A 均可，推荐 24kHz/48kHz WAV），严禁带背景音乐或过重混响。",
+            "- **干声红线**：只生成纯净人声干声（推荐 24kHz/48kHz WAV），严禁带背景音乐或过重混响。",
+            "- **防超时硬纪律**：**必须先将本批全部 WAV 落盘至输出目录，严禁做 F0/基频/频谱分析或额外声学报告**；全部 WAV 非空落盘后再写简短 `result.md` 并在末行输出 `DONE`。",
             "- **防截断硬规则**：逐条独立保存 `<cue_id>.wav`，`S01_A` 净时长控制在 `2.1s~2.7s`。",
             "",
             "## 1. 选角音色与多音字校准红线",
@@ -499,17 +482,71 @@ def cmd_prepare_brief(args: argparse.Namespace) -> int:
     main_brief_path = redub_dir / "00_GEMINI_APP_VO_BRIEF.md"
     main_brief_path.write_text(_render_brief_md(batches[0], 1, len(batches)), encoding="utf-8")
     extra_briefs: List[Path] = []
+    short_topic = extract_short_topic(spec, max_chars=12)
+    vo_dispatches: List[Dict[str, Any]] = []
+
     if len(batches) > 1:
         for b_idx, b_cues in enumerate(batches, start=1):
             bp = redub_dir / f"00_GEMINI_APP_VO_BRIEF_batch{b_idx}.md"
             bp.write_text(_render_brief_md(b_cues, b_idx, len(batches)), encoding="utf-8")
             extra_briefs.append(bp)
+            suffix = f"VO-B{b_idx}"
+            title = f"{extract_short_topic(spec, max_chars=max(4, 24 - len(suffix) - 1))}·{suffix}"[:24]
+            vo_dispatches.append(
+                {
+                    "stage": f"vo_B{b_idx}",
+                    "batch_id": f"B{b_idx}",
+                    "dir": str(project_dir),
+                    "brief_path": str(bp),
+                    "title": title,
+                    "model": "Carbon",
+                    "task_type": "code",
+                    "timeout_min": 25,
+                    "cue_ids": [c["cue_id"] for c in b_cues],
+                }
+            )
+    else:
+        suffix = "VO-B1"
+        title = f"{extract_short_topic(spec, max_chars=max(4, 24 - len(suffix) - 1))}·{suffix}"[:24]
+        vo_dispatches.append(
+            {
+                "stage": "vo_B1",
+                "batch_id": "B1",
+                "dir": str(project_dir),
+                "brief_path": str(main_brief_path),
+                "title": title,
+                "model": "Carbon",
+                "task_type": "code",
+                "timeout_min": 25,
+                "cue_ids": [c["cue_id"] for c in batches[0]],
+            }
+        )
+
+    # Pure GeminiAppPlugin v2.1 VO dispatch manifest (NO deprecated `timeout` key!)
+    vo_manifest_path = redub_dir / "dispatch_manifest_vo.json"
+    vo_manifest_path.write_text(
+        json.dumps(
+            {
+                "schema_version": "2.1",
+                "engine_version": VERSION,
+                "topic": short_topic,
+                "total_cues": len(cues),
+                "batch_count": len(batches),
+                "dispatches": vo_dispatches,
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    # Atomically mirror into <project_dir>/docs/dispatch_manifest.json under key "vo" (flock-safe)
+    update_dispatch_manifest(project_dir / "docs", "vo", vo_dispatches)
 
     print(
-        f"✅ Prepared VO brief ({len(cues)} cues, {len(pron_rows)} polyphone notes, {len(batches)} batch(es)):\n"
-        f"   - {manifest_path}\n"
-        f"   - {main_brief_path}"
-        + (f"\n   - Batch briefs: {', '.join(p.name for p in extra_briefs)}" if extra_briefs else "")
+        f"✅ prepare-brief | {len(cues)} cues -> {len(batches)} batch(es) (max {max_per_batch}/batch) | "
+        f"vo_manifest={vo_manifest_path}"
     )
     return 0
 
@@ -517,37 +554,98 @@ def cmd_prepare_brief(args: argparse.Namespace) -> int:
 # ---------------------------------------------------------------------------
 # Subcommand 2: sync-timeline
 # ---------------------------------------------------------------------------
+def _load_norm_cache(vo_raw_dir: Path) -> Dict[str, Any]:
+    cp = vo_raw_dir / ".vo_norm_cache.json"
+    if cp.is_file():
+        try:
+            data = json.loads(cp.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+        except Exception:
+            pass
+    return {}
+
+
+def _save_norm_cache(vo_raw_dir: Path, cache: Dict[str, Any]) -> None:
+    cp = vo_raw_dir / ".vo_norm_cache.json"
+    tmp = vo_raw_dir / ".vo_norm_cache.tmp.json"
+    tmp.write_text(json.dumps(cache, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(cp)
+
+
 def _prepare_vo_wav(
     cue_id: str,
     vo_raw_dir: Path,
     search_dirs: List[Path],
-) -> Tuple[Path, float, bool]:
+    norm_cache: Optional[Dict[str, Any]] = None,
+) -> Tuple[Path, float, bool, Optional[Dict[str, Any]], float]:
     """
     Ensure `vo_raw_dir/<cue_id>.wav` exists in 48kHz 2ch pcm_s16le format.
-    Idempotent if already normalized in `assets/vo_raw/` and no newer override exists in search_dirs.
-    Returns (wav_path, duration_sec, was_converted).
+    Uses pure-stdlib wave.open() + (size, mtime_ns, atempo) incremental cache so reruns NEVER
+    stack cumulative atempo > 1.08x on already-sped-up WAVs.
+    Returns (wav_path, duration_sec, was_converted, cache_entry, prior_atempo).
     """
     dst_wav = vo_raw_dir / f"{cue_id}.wav"
+    cache_rec = (norm_cache or {}).get(cue_id)
+
     for sdir in search_dirs:
         if sdir.resolve() == vo_raw_dir.resolve():
             continue
         cand = find_candidate_audio(sdir, cue_id)
         if cand is not None:
+            st = cand.stat()
+            prev_atempo = float(cache_rec.get("atempo", 1.0)) if isinstance(cache_rec, dict) else 1.0
+            sig: Dict[str, Any] = {
+                "src": str(cand.resolve()),
+                "size": st.st_size,
+                "mtime_ns": st.st_mtime_ns,
+                "atempo": 1.0,
+            }
+            if (
+                isinstance(cache_rec, dict)
+                and cache_rec.get("src") == sig["src"]
+                and cache_rec.get("size") == sig["size"]
+                and cache_rec.get("mtime_ns") == sig["mtime_ns"]
+                and prev_atempo <= 1.0001
+                and dst_wav.is_file()
+                and dst_wav.stat().st_size > 200
+            ):
+                info = probe_audio_info(dst_wav)
+                if info["codec_name"] == "pcm_s16le" and info["sample_rate"] == 48000 and info["channels"] == 2 and info["duration"] > 0.1:
+                    dst_st = dst_wav.stat()
+                    sig["dst_size"] = dst_st.st_size
+                    sig["dst_mtime_ns"] = dst_st.st_mtime_ns
+                    return dst_wav, info["duration"], False, sig, 1.0
+            # Re-normalize cleanly from untouched source whenever source changed OR prior run applied atempo > 1.0
             dur = normalize_and_trim_wav(cand, dst_wav)
-            return dst_wav, dur, True
+            dst_st = dst_wav.stat()
+            sig["dst_size"] = dst_st.st_size
+            sig["dst_mtime_ns"] = dst_st.st_mtime_ns
+            return dst_wav, dur, True, sig, 1.0
 
     if dst_wav.is_file() and dst_wav.stat().st_size > 200:
         info = probe_audio_info(dst_wav)
         if info["codec_name"] == "pcm_s16le" and info["sample_rate"] == 48000 and info["channels"] == 2 and info["duration"] > 0.1:
-            return dst_wav, info["duration"], False
+            dst_st = dst_wav.stat()
+            prior_at = 1.0
+            if (
+                isinstance(cache_rec, dict)
+                and cache_rec.get("dst_size") == dst_st.st_size
+                and cache_rec.get("dst_mtime_ns") == dst_st.st_mtime_ns
+            ):
+                prior_at = max(1.0, float(cache_rec.get("atempo", 1.0)))
+            rec = dict(cache_rec) if isinstance(cache_rec, dict) else {}
+            rec.update({"dst_size": dst_st.st_size, "dst_mtime_ns": dst_st.st_mtime_ns, "atempo": prior_at})
+            return dst_wav, info["duration"], False, rec, prior_at
         dur = normalize_and_trim_wav(dst_wav, dst_wav)
-        return dst_wav, dur, True
+        dst_st = dst_wav.stat()
+        return dst_wav, dur, True, {"dst_size": dst_st.st_size, "dst_mtime_ns": dst_st.st_mtime_ns, "atempo": 1.0}, 1.0
 
-    # Also check alternate extensions inside vo_raw_dir itself
     alt = find_candidate_audio(vo_raw_dir, cue_id)
     if alt is not None:
         dur = normalize_and_trim_wav(alt, dst_wav)
-        return dst_wav, dur, True
+        dst_st = dst_wav.stat()
+        return dst_wav, dur, True, {"dst_size": dst_st.st_size, "dst_mtime_ns": dst_st.st_mtime_ns, "atempo": 1.0}, 1.0
 
     raise FileNotFoundError(f"Missing voiceover audio for cue '{cue_id}' in {vo_raw_dir} or {search_dirs}")
 
@@ -739,7 +837,7 @@ def _build_timeline_and_srts(
                 if srt_b_cues and s_ms < srt_b_cues[-1][1]:
                     s_ms = srt_b_cues[-1][1]
                 if e_ms > s_ms:
-                    srt_b_cues.append((s_ms, e_ms, format_luxury_card_text(luxury_card_cue["text"])))
+                    srt_b_cues.append((s_ms, e_ms, format_luxury_card_text(luxury_card_cue["text"], archetype)))
 
             # STATIC end_image_rel binding from spec.json (NEVER nulled out by .exists()!)
             if shot.get("end_image_rel"):
@@ -753,6 +851,21 @@ def _build_timeline_and_srts(
 
             clip_file = clips_dir / f"{sid}.mp4"
             has_clip = clip_file.is_file() and clip_file.stat().st_size > 1024
+
+            explicit_image_rel = str(shot.get("image_rel") or "").strip()
+            if is_last_shot and not endcard_baked:
+                if not explicit_image_rel:
+                    img_rel = f"assets/frames/{sid}.jpg"
+                    bg_img_rel: Optional[str] = f"assets/frames/{sid}_bg.jpg"
+                elif explicit_image_rel.endswith("_bg.jpg"):
+                    img_rel = f"assets/frames/{sid}.jpg"
+                    bg_img_rel = explicit_image_rel
+                else:
+                    img_rel = explicit_image_rel
+                    bg_img_rel = str(shot.get("bg_image_rel") or f"assets/frames/{sid}_bg.jpg").strip()
+            else:
+                img_rel = explicit_image_rel or f"assets/frames/{sid}.jpg"
+                bg_img_rel = str(shot.get("bg_image_rel") or "").strip() or None
 
             events.append(
                 {
@@ -771,7 +884,8 @@ def _build_timeline_and_srts(
                     "start_sec": round(cur_frame / FPS, 3),
                     "duration_sec": round(final_dur, 3),
                     "end_sec": round((cur_frame + shot_frames) / FPS, 3),
-                    "image_rel": str(shot.get("image_rel") or f"assets/frames/{sid}.jpg"),
+                    "image_rel": img_rel,
+                    "bg_image_rel": bg_img_rel,
                     "end_image_rel": end_image_rel,
                     "clip_rel": f"assets/clips/{sid}.mp4" if has_clip else None,
                     "clip_frames_dir_rel": f"assets/clip_frames/{sid}" if has_clip else None,
@@ -831,7 +945,7 @@ def _build_timeline_and_srts(
     }
 
     timeline = {
-        "schema_version": "2.0",
+        "schema_version": "3.0",
         "project_slug": str(spec.get("project_slug") or project_dir.name),
         "archetype": archetype,
         "archetype_label": archetype_label,
@@ -841,6 +955,16 @@ def _build_timeline_and_srts(
         "brand_vi": brand_vi,
         "transition_style": style_block,
         "shutter_style": dict(style_block),
+        "transition_palettes": {
+            k: {
+                "preset": v["preset"],
+                "frames": int(v["frames"]),
+                "primary_hex": v["primary_hex"],
+                "secondary_hex": v["secondary_hex"],
+                "flash_hex": v["flash_hex"],
+            }
+            for k, v in TRANSITION_PALETTES.items()
+        },
         "fps": FPS,
         "width": 1920,
         "height": 1080,
@@ -879,7 +1003,8 @@ def cmd_sync_timeline(args: argparse.Namespace) -> int:
     spec = json.loads(spec_path.read_text(encoding="utf-8"))
 
     min_dur, max_dur = resolve_duration_bounds(spec, None, args.min_duration_sec, args.max_duration_sec)
-    max_atempo = max(1.0, min(1.15, float(args.auto_atempo)))
+    # D6: Hard-lock maximum single-pass total speedup <= 1.08x (zero stacked double-atempo!)
+    max_atempo = max(1.0, min(MAX_TOTAL_ATEMPO, float(args.auto_atempo)))
 
     vo_raw_dir = project_dir / "assets" / "vo_raw"
     vo_raw_dir.mkdir(parents=True, exist_ok=True)
@@ -894,47 +1019,56 @@ def cmd_sync_timeline(args: argparse.Namespace) -> int:
     all_shots = [shot for _, sec in sections for shot in (sec.get("shots") or [])]
     last_shot_id = all_shots[-1]["shot_id"] if all_shots else ""
 
-    cue_durations: Dict[str, float] = {}
-    cue_paths: Dict[str, Path] = {}
-    converted_count = 0
-
+    expected_cids: List[str] = []
     for shot in all_shots:
         sid = str(shot["shot_id"])
         if str(shot.get("director_vo") or "").strip():
-            cid = f"{sid}_A"
-            wp, dur, conv = _prepare_vo_wav(cid, vo_raw_dir, search_dirs)
-            cue_durations[cid] = dur
-            cue_paths[cid] = wp
-            if conv:
-                converted_count += 1
+            expected_cids.append(f"{sid}_A")
         if str(shot.get("luxury_vo") or "").strip():
-            cid = f"{sid}_B"
-            wp, dur, conv = _prepare_vo_wav(cid, vo_raw_dir, search_dirs)
+            expected_cids.append(f"{sid}_B")
+
+    norm_cache = _load_norm_cache(vo_raw_dir)
+    cue_durations: Dict[str, float] = {}
+    cue_paths: Dict[str, Path] = {}
+    prior_atempo: Dict[str, float] = {}
+    converted_count = 0
+
+    # 8-thread concurrent wave.open() + incremental cache VO prep
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
+        fut_map = {ex.submit(_prepare_vo_wav, cid, vo_raw_dir, search_dirs, norm_cache): cid for cid in expected_cids}
+        for fut, cid in fut_map.items():
+            wp, dur, conv, sig, prev_at = fut.result()
             cue_durations[cid] = dur
             cue_paths[cid] = wp
+            prior_atempo[cid] = prev_at
             if conv:
                 converted_count += 1
+            if sig is not None:
+                norm_cache[cid] = sig
 
-    # Safe S01 guard: <= 4.20s without EVER truncating voice!
-    if "S01_A" in cue_durations:
-        s01_total = 0.10 + cue_durations["S01_A"] + 0.14
+    # Plan SINGLE-PASS per-cue atempo factors (cumulative speedup STRICTLY <= max_atempo = 1.08x across reruns!)
+    max_cue_atempo: Dict[str, float] = {
+        cid: max(1.0, max_atempo / max(1.0, prior_atempo.get(cid, 1.0))) for cid in cue_durations
+    }
+    planned_atempo: Dict[str, float] = {cid: 1.0 for cid in cue_durations}
+    projected_durs = dict(cue_durations)
+
+    # 1. S01 cold-open guard (<= 4.20s)
+    if "S01_A" in projected_durs:
+        s01_total = 0.10 + projected_durs["S01_A"] + 0.14
         if s01_total > 4.20:
-            needed = cue_durations["S01_A"] / max(0.5, 4.20 - 0.24)
-            if max_atempo > 1.0 and needed <= max_atempo:
-                new_d = apply_atempo_inplace(cue_paths["S01_A"], needed)
-                print(
-                    f"  [S01 guard] Applied light atempo={needed:.3f}x to S01_A.wav "
-                    f"({cue_durations['S01_A']:.3f}s -> {new_d:.3f}s) to fit <=4.20s cold open."
-                )
-                cue_durations["S01_A"] = new_d
+            needed = projected_durs["S01_A"] / max(0.5, 4.20 - 0.24)
+            s01_cap = max_cue_atempo.get("S01_A", 1.0)
+            if s01_cap > 1.0 and needed <= s01_cap:
+                planned_atempo["S01_A"] = max(planned_atempo["S01_A"], needed)
+                projected_durs["S01_A"] = cue_durations["S01_A"] / planned_atempo["S01_A"]
             else:
                 print(
-                    f"  WARN [S01 guard]: S01_A total ({s01_total:.2f}s) exceeds 4.20s "
-                    f"(needs {needed:.2f}x > auto-atempo {max_atempo:.2f}x); keeping full unclipped voice.",
+                    f"  WARN [S01 guard]: S01_A total ({s01_total:.2f}s) > 4.20s (needs {needed:.2f}x > {s01_cap:.2f}x).",
                     file=sys.stderr,
                 )
 
-    # Single-cue overflow guard (non-endcard shot > 6.0s solely from a single cue)
+    # 2. Single-cue >6.0s overflow guard
     if max_atempo > 1.0:
         for shot in all_shots:
             sid = str(shot["shot_id"])
@@ -944,70 +1078,105 @@ def cmd_sync_timeline(args: argparse.Namespace) -> int:
             d_vo = str(shot.get("director_vo") or "").strip()
             l_vo = str(shot.get("luxury_vo") or "").strip()
             if d_vo and not l_vo:
-                d_a = cue_durations.get(f"{sid}_A", 0.0)
+                cid = f"{sid}_A"
+                d_a = projected_durs.get(cid, 0.0)
                 if d_a + 0.24 > 6.0:
-                    needed = d_a / (6.0 - 0.24)
-                    if needed <= max_atempo:
-                        new_d = apply_atempo_inplace(cue_paths[f"{sid}_A"], needed)
-                        print(f"  [cue guard] Applied atempo={needed:.3f}x to {sid}_A.wav ({d_a:.3f}s -> {new_d:.3f}s)")
-                        cue_durations[f"{sid}_A"] = new_d
+                    needed = cue_durations[cid] / (6.0 - 0.24)
+                    if needed <= max_cue_atempo.get(cid, 1.0):
+                        planned_atempo[cid] = max(planned_atempo[cid], needed)
+                        projected_durs[cid] = cue_durations[cid] / planned_atempo[cid]
             elif l_vo and not d_vo:
-                d_b = cue_durations.get(f"{sid}_B", 0.0)
+                cid = f"{sid}_B"
+                d_b = projected_durs.get(cid, 0.0)
                 if d_b + 0.40 > 6.0:
-                    needed = d_b / (6.0 - 0.40)
-                    if needed <= max_atempo:
-                        new_d = apply_atempo_inplace(cue_paths[f"{sid}_B"], needed)
-                        print(f"  [cue guard] Applied atempo={needed:.3f}x to {sid}_B.wav ({d_b:.3f}s -> {new_d:.3f}s)")
-                        cue_durations[f"{sid}_B"] = new_d
+                    needed = cue_durations[cid] / (6.0 - 0.40)
+                    if needed <= max_cue_atempo.get(cid, 1.0):
+                        planned_atempo[cid] = max(planned_atempo[cid], needed)
+                        projected_durs[cid] = cue_durations[cid] / planned_atempo[cid]
 
-    # First pass build
-    timeline, srt_a, srt_b = _build_timeline_and_srts(project_dir, spec, cue_durations, min_dur, max_dur, False)
-
-    # If total duration exceeds max_dur, first tighten visual-only slack, then apply conservative atempo <= max_atempo
-    if timeline["total_duration_sec"] > max_dur:
-        timeline_tight, srt_a_tight, srt_b_tight = _build_timeline_and_srts(
-            project_dir, spec, cue_durations, min_dur, max_dur, True
-        )
-        if timeline_tight["total_duration_sec"] <= max_dur:
-            timeline, srt_a, srt_b = timeline_tight, srt_a_tight, srt_b_tight
-            print(f"  [duration guard] Tightened visual-only slack -> {timeline['total_duration_sec']:.2f}s <= {max_dur:.1f}s")
-        elif max_atempo > 1.0:
-            excess = timeline_tight["total_duration_sec"] - max_dur + 0.40
-            total_vo = sum(cue_durations.values())
+    # 3. Check total duration against max_dur (tighten visual slack first, then cap single-pass atempo <= 1.08x)
+    tighten_slack = False
+    tl_preview, _, _ = _build_timeline_and_srts(project_dir, spec, projected_durs, min_dur, max_dur, False)
+    if tl_preview["total_duration_sec"] > max_dur:
+        tighten_slack = True
+        tl_tight, _, _ = _build_timeline_and_srts(project_dir, spec, projected_durs, min_dur, max_dur, True)
+        if tl_tight["total_duration_sec"] > max_dur and max_atempo > 1.0:
+            excess = tl_tight["total_duration_sec"] - max_dur + 0.35
+            total_vo = sum(projected_durs.values())
             if total_vo > 1.0:
-                needed_factor = total_vo / max(1.0, total_vo - excess)
-                applied_factor = min(max_atempo, max(1.01, needed_factor))
-                print(
-                    f"  [duration guard] Total {timeline_tight['total_duration_sec']:.2f}s > {max_dur:.1f}s; "
-                    f"applying conservative uniform atempo={applied_factor:.4f}x across {len(cue_paths)} VO cues..."
-                )
-                for cid, wp in sorted(cue_paths.items()):
-                    cue_durations[cid] = apply_atempo_inplace(wp, applied_factor)
-                timeline, srt_a, srt_b = _build_timeline_and_srts(
-                    project_dir, spec, cue_durations, min_dur, max_dur, True
-                )
-                print(f"  [duration guard] Post-atempo duration: {timeline['total_duration_sec']:.2f}s")
+                uniform_factor = min(max_atempo, max(1.01, total_vo / max(1.0, total_vo - excess)))
+                for cid in planned_atempo:
+                    # Strictly take max(existing, uniform_factor) capped at per-cue cumulative budget (NEVER stack >1.08x!)
+                    planned_atempo[cid] = min(max_cue_atempo[cid], max(planned_atempo[cid], uniform_factor))
 
-    # Strict 0ms overlap assertion!
+    # 4. Execute at most ONE atempo pass per cue in parallel (8 threads)
+    to_speedup = [(cid, f) for cid, f in planned_atempo.items() if f > 1.001]
+    if to_speedup:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
+            futs = {ex.submit(apply_atempo_inplace, cue_paths[cid], f): (cid, f) for cid, f in to_speedup}
+            for fut, (cid, f) in futs.items():
+                cue_durations[cid] = fut.result()
+                dst_st = cue_paths[cid].stat()
+                rec = dict(norm_cache.get(cid) or {})
+                rec.update(
+                    {
+                        "atempo": round(prior_atempo.get(cid, 1.0) * f, 5),
+                        "dst_size": dst_st.st_size,
+                        "dst_mtime_ns": dst_st.st_mtime_ns,
+                    }
+                )
+                norm_cache[cid] = rec
+
+    if converted_count > 0 or to_speedup or not (vo_raw_dir / ".vo_norm_cache.json").is_file():
+        _save_norm_cache(vo_raw_dir, norm_cache)
+
+    # Final timeline & 0ms SRT build
+    timeline, srt_a, srt_b = _build_timeline_and_srts(project_dir, spec, cue_durations, min_dur, max_dur, tighten_slack)
     _assert_zero_srt_overlap(srt_a, srt_b)
 
     timeline_path = project_dir / "timeline_25fps.json"
     srt_a_path = project_dir / "03_director_narration.srt"
     srt_b_path = project_dir / "04_luxury_slogan_cards.srt"
-
     timeline_path.write_text(json.dumps(timeline, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     _write_srt(srt_a_path, srt_a)
     _write_srt(srt_b_path, srt_b)
 
     shots_ev = [e for e in timeline["events"] if e["event_type"] == "shot"]
     shutters_ev = [e for e in timeline["events"] if e["event_type"] == "shutter"]
-    in_bounds = min_dur <= timeline["total_duration_sec"] <= max_dur
-    status_icon = "✅" if in_bounds else "⚠️"
+    total_sec = float(timeline["total_duration_sec"])
+    excess_sec = total_sec - max_dur
+    max_applied = (
+        max(prior_atempo.get(cid, 1.0) * f for cid, f in planned_atempo.items()) if planned_atempo else 1.0
+    )
+
+    # D6 Bounded Duration Gate: <= max_dur PASS; <= max_dur + 3.0s WARN; > max_dur + 3.0s EXIT 2 + Top-5 trim advice!
+    if excess_sec > WARN_EXCESS_SEC:
+        top5 = sorted(shots_ev, key=lambda e: float(e.get("duration_sec") or 0.0), reverse=True)[:5]
+        need_trim_cjk = int(math.ceil(excess_sec * 4.0))
+        print(
+            f"🔴 FAIL (exit 2): Total duration {total_sec:.2f}s exceeds max_duration_sec ({max_dur:.1f}s) "
+            f"by +{excess_sec:.2f}s (> +{WARN_EXCESS_SEC:.1f}s hard cap; max_atempo locked <= {max_atempo:.2f}x, applied={max_applied:.3f}x).",
+            file=sys.stderr,
+        )
+        print(f"   建议删减台词约 {need_trim_cjk} 汉字后重录以下最长 Top-5 镜头：", file=sys.stderr)
+        for s in top5:
+            vo_txt = (s.get("director_vo") or "") + (s.get("luxury_vo") or "")
+            cjk_n = len(re.findall(r"[\u4e00-\u9fff]", vo_txt))
+            trim_s = max(2, int(round((float(s["duration_sec"]) / max(1.0, sum(float(x["duration_sec"]) for x in top5))) * need_trim_cjk)))
+            print(f"   - {s['shot_id']}: {s['duration_sec']:.2f}s ({cjk_n}字, 建议删约 {trim_s} 字) | {vo_txt[:36]}", file=sys.stderr)
+        return 2
+
+    if excess_sec > 0.0:
+        print(
+            f"⚠️ WARN: Total duration {total_sec:.2f}s slightly exceeds {max_dur:.1f}s by +{excess_sec:.2f}s "
+            f"(<= +{WARN_EXCESS_SEC:.1f}s tolerance, passing with atempo<={max_applied:.3f}x).",
+            file=sys.stderr,
+        )
+
     print(
-        f"{status_icon} Synced timeline_25fps.json (v2.0): {len(shots_ev)} shots + {len(shutters_ev)} transitions "
-        f"({timeline['transition_style']['preset']}), {timeline['total_frames']}f = {timeline['total_duration_sec']:.2f}s "
-        f"[bounds: {min_dur:.1f}s~{max_dur:.1f}s] | VO converted: {converted_count}/{len(cue_paths)} | "
-        f"SRTs: A={len(srt_a)}, B={len(srt_b)} (0ms overlap verified)"
+        f"{'✅' if excess_sec <= 0 else '⚠️'} sync-timeline (v3.0): {len(shots_ev)} shots + {len(shutters_ev)}×{timeline['transition_style']['preset']} | "
+        f"{timeline['total_frames']}f = {total_sec:.2f}s [{min_dur:.0f}~{max_dur:.0f}s] | max_atempo={max_applied:.3f}x | "
+        f"conv={converted_count}/{len(cue_paths)} | SRT A={len(srt_a)}/B={len(srt_b)} (0ms)"
     )
     return 0
 
@@ -1018,14 +1187,14 @@ def cmd_sync_timeline(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="tvc_vo_timeline.py",
-        description=f"Luxury Parody TVC Studio v{VERSION} — VO Brief & 25fps Timeline Sync CLI.",
+        description=f"Luxury Parody TVC Studio v{VERSION} — VO Brief (v2.1 Manifest) & 25fps Timeline Sync CLI.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_prep = sub.add_parser("prepare-brief", help="Create redub_kit/cues_manifest.json & 00_GEMINI_APP_VO_BRIEF.md.")
+    p_prep = sub.add_parser("prepare-brief", help="Create redub_kit/cues_manifest.json, briefs & v2.1 dispatch_manifest_vo.json.")
     p_prep.add_argument("--spec", required=True, help="Path to project *spec*.json.")
     p_prep.add_argument("--project-dir", required=True, help="Project directory.")
-    p_prep.add_argument("--max-cues-per-batch", type=int, default=40, help="Max cues per Gemini App batch (default: 40).")
+    p_prep.add_argument("--max-cues-per-batch", type=int, default=20, help="Max cues per Gemini App batch (default: 20 for dual-batch parallel).")
     p_prep.set_defaults(func=cmd_prepare_brief)
 
     p_sync = sub.add_parser("sync-timeline", help="Normalize VO WAVs and generate timeline_25fps.json + 0ms-overlap SRTs.")
@@ -1038,7 +1207,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--auto-atempo",
         type=float,
         default=1.08,
-        help="Maximum conservative FFmpeg atempo speedup (default: 1.08; set 1.0 to disable).",
+        help="Maximum single-pass FFmpeg atempo speedup (hard-capped <= 1.08; set 1.0 to disable).",
     )
     p_sync.set_defaults(func=cmd_sync_timeline)
 
