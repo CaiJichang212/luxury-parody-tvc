@@ -1,15 +1,15 @@
-# Luxury Parody TVC v3.0 — Three-Arm Blind Ablation Evaluation Protocol
+# Luxury Parody TVC v2.0 — Three-Arm Blind Ablation Evaluation Protocol
 
-> **Status**: Protocol frozen for execution after both `GeminiAppPlugin v2.1` and `luxury-parody-tvc v3.0.0` are deployed to the live host runtime.
+> **Status**: Protocol frozen for execution after both `GeminiAppPlugin v2.1` and `luxury-parody-tvc v2.0` are deployed to the live host runtime.
 
 ## 1. Objective
-Measure real-world end-to-end gain and anti-degradation compliance of `luxury-parody-tvc v3.0.0` against v2.0.0 and a zero-skill baseline without confirmation bias, routing leakage, or judge position bias.
+Measure real-world end-to-end gain and anti-degradation compliance of `luxury-parody-tvc v2.0` against v1.0 and a zero-skill baseline without confirmation bias, routing leakage, or judge position bias.
 
 ## 2. Three Experimental Conditions
 | Condition | Configuration | Description |
 | :---: | :--- | :--- |
-| **A (Baseline)** | `luxury-parody-tvc v2.0.0` | Previous 252-line / 24.4 KB `SKILL.md` + Appendix B + legacy 6-role `/swarm` |
-| **B (Treatment)** | `luxury-parody-tvc v3.0.0` | Slimmed 89-line / <8 KB `SKILL.md` + Mode A/B/C + `worker.md` + v2.1 `brief_path` |
+| **A (Baseline)** | `luxury-parody-tvc v1.0` | Previous 252-line / 24.4 KB `SKILL.md` + Appendix B + legacy 6-role `/swarm` |
+| **B (Treatment)** | `luxury-parody-tvc v2.0` | Slimmed 89-line / <8 KB `SKILL.md` + Mode A/B/C + `worker.md` + v2.1 `brief_path` |
 | **C (Control)** | Zero skill loaded | Plain model with no TVC skill injected (measures baseline capability & routing lift) |
 
 ## 3. Prompt Suite (De-sensitized, Zero Internal Keywords)

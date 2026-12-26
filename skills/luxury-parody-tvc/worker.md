@@ -1,4 +1,4 @@
-# Luxury Parody TVC v3.0 — Swarm Worker Contract (Mode C)
+# Luxury Parody TVC v2.0 — Swarm Worker Contract (Mode C)
 
 > **The bar in your kickoff is the whole bar. Add no extra check, gate, review round, or sub-worker above it.**
 

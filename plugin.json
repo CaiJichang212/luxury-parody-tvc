@@ -1,8 +1,8 @@
 {
   "name": "luxury-parody-tvc",
   "displayName": "Luxury Parody TVC Studio (平民特产顶奢大片工坊)",
-  "version": "3.0.0",
-  "description": "王左导演风平民特产反差顶奢大片工业管线 v3.0：5路SSOT收敛与确定性门禁、Mode A/B/C 防AI退化瘦身、GeminiAppPlugin v2.1 brief_path 零弹窗3槽并发协同、4h原子预占系列库、Apple M4 沙箱3.4x媒体引擎加速（ebur128+aac_at 与 6w veryfast crf17）及零静默降级终验。",
+  "version": "2.0.0",
+  "description": "王左导演风平民特产反差顶奢大片工业管线 v2.0：5路SSOT收敛与确定性门禁、Mode A/B/C 防AI退化瘦身、GeminiAppPlugin v2.1 brief_path 零弹窗3槽并发协同、4h原子预占系列库、Apple M4 沙箱3.4x媒体引擎加速（ebur128+aac_at 与 6w veryfast crf17）及零静默降级终验。",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "把2.5元一块的剑门豆腐干用瑞士独立制表工坊美学（haute_horology_engineering）拍成吃不起的样子，全流程产出1080p25成片、双封面与剪映7轨草稿",

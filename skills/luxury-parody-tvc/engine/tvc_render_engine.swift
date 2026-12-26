@@ -6,7 +6,7 @@ import ImageIO
 import UniformTypeIdentifiers
 
 // ============================================================================
-// Luxury Parody TVC Studio v3.0.0 — Unified CoreGraphics Cinema Render Engine
+// Luxury Parody TVC Studio v2.0 — Unified CoreGraphics Cinema Render Engine
 // Modes:
 //   --all <workers>
 //   --chunk <startF> <endF> <outMp4>
@@ -2738,7 +2738,7 @@ while argIdx < rawArgs.count {
 
 if modeArgs.isEmpty || modeArgs[0] == "--help" || modeArgs[0] == "-h" {
     print("""
-    tvc_render_engine (Luxury Parody TVC v3.0.0)
+    tvc_render_engine (Luxury Parody TVC v2.0)
     Usage:
       tvc_render_engine --project-dir <dir> [--timeline <path>] [--spec <path>] [--encoder auto|hw|sw] <mode>
     Modes:

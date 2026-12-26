@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Luxury Parody TVC Studio v3.0.0 — Voiceover Brief Generator & Frame-Accurate 25fps Timeline Sync CLI.
+Luxury Parody TVC Studio v2.0 — Voiceover Brief Generator & Frame-Accurate 25fps Timeline Sync CLI.
 Pure Python 3 standard library only (calls /opt/homebrew/bin/ffmpeg & /opt/homebrew/bin/ffprobe via subprocess).
 
 Subcommands:
   prepare-brief  Generate redub_kit/cues_manifest.json, briefs & v2.1 dispatch_manifest_vo.json
-  sync-timeline  Normalize/trim VO WAVs, build v3.0 timeline_25fps.json & 0ms-overlap dual-track SRTs
+  sync-timeline  Normalize/trim VO WAVs, build v2.0 timeline_25fps.json & 0ms-overlap dual-track SRTs
 """
 
 from __future__ import annotations
@@ -945,7 +945,7 @@ def _build_timeline_and_srts(
     }
 
     timeline = {
-        "schema_version": "3.0",
+        "schema_version": "2.0",
         "project_slug": str(spec.get("project_slug") or project_dir.name),
         "archetype": archetype,
         "archetype_label": archetype_label,
@@ -1174,7 +1174,7 @@ def cmd_sync_timeline(args: argparse.Namespace) -> int:
         )
 
     print(
-        f"{'✅' if excess_sec <= 0 else '⚠️'} sync-timeline (v3.0): {len(shots_ev)} shots + {len(shutters_ev)}×{timeline['transition_style']['preset']} | "
+        f"{'✅' if excess_sec <= 0 else '⚠️'} sync-timeline (v2.0): {len(shots_ev)} shots + {len(shutters_ev)}×{timeline['transition_style']['preset']} | "
         f"{timeline['total_frames']}f = {total_sec:.2f}s [{min_dur:.0f}~{max_dur:.0f}s] | max_atempo={max_applied:.3f}x | "
         f"conv={converted_count}/{len(cue_paths)} | SRT A={len(srt_a)}/B={len(srt_b)} (0ms)"
     )

@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Luxury Parody TVC Studio v3.0.0 — Pure-Stdlib 25fps Production Asset Compiler
+Luxury Parody TVC Studio v2.0 — Pure-Stdlib 25fps Production Asset Compiler
 Compiles a validated `spec.json` into 5 industrial deliverables:
   1. 01_director_storyboard.md
   2. 02_aigc_prompts_pack.md
   3. 03_director_narration.srt
   4. 04_luxury_slogan_cards.srt
-  5. timeline_25fps.json (v3.0 unified SSOT schema)
+  5. timeline_25fps.json (v2.0 unified SSOT schema)
 
 Zero third-party pip dependencies (Python 3 standard library only).
 """
@@ -513,7 +513,7 @@ def scan_cliches_and_registry(
     registry_path: Optional[Path] = None,
 ) -> Tuple[List[str], List[str]]:
     """
-    RC-4 Anti-Cliche & Series Registry Gate (v3.0 SSOT):
+    RC-4 Anti-Cliche & Series Registry Gate (v2.0 SSOT):
       1. Calls unified `engine.scan_positive_cliches(spec, compiled_sections)` (excludes metadata,
          strips uppercase negative clauses only, uses word-bounded `\\bcavern\\b`).
       2. Checks latest 3 ISO-8601 entries (including active `in_flight` locks) in registry for
@@ -1222,7 +1222,7 @@ def compile_timeline(
         "请在 `character_anchor` 中写明 `bare wrists, NO watch, NO jewelry` 及真实皮肤毛孔/35mm胶片质感词。",
     )
 
-    # Prop Geometry Lock gate (RC-5) — v3.0 fix: prop_shots_total == 0 MUST FAIL when prop_anchor exists!
+    # Prop Geometry Lock gate (RC-5) — v2.0 fix: prop_shots_total == 0 MUST FAIL when prop_anchor exists!
     if compat_v1 and not mandatory_tokens:
         record_check(
             "道具几何锁死词覆盖率 (RC-5)",
@@ -1317,7 +1317,7 @@ def compile_timeline(
         "大片字卡出现时底部解说字幕必须彻底清屏。",
     )
 
-    # Build unified v3.0 `timeline_25fps.json` payload (includes full SSOT transition palettes for Swift!)
+    # Build unified v2.0 `timeline_25fps.json` payload (includes full SSOT transition palettes for Swift!)
     transition_pub = {
         "preset": transition_style["preset"],
         "frames": transition_style["frames"],
@@ -1329,7 +1329,7 @@ def compile_timeline(
     cover_hero_rel = str(spec.get("cover_hero_rel") or "assets/frames/COVER_HERO.jpg").strip()
 
     timeline_25fps = {
-        "schema_version": "3.0",
+        "schema_version": "2.0",
         "project_slug": str(spec.get("project_slug") or "luxury_parody_tvc").strip(),
         "archetype": archetype,
         "archetype_label": archetype_label,
@@ -1978,9 +1978,9 @@ def _verify_self_test_outputs(result: Dict[str, Any]) -> None:
     for fp in files:
         assert fp.exists() and fp.stat().st_size > 200, f"Deliverable missing or empty: {fp}"
 
-    # Verify timeline_25fps.json v3 schema
+    # Verify timeline_25fps.json v2 schema
     tl_json = json.loads(files[4].read_text(encoding="utf-8"))
-    assert tl_json["schema_version"] == "3.0"
+    assert tl_json["schema_version"] == "2.0"
     assert tl_json["transition_style"]["preset"] == "horology_iris"
     assert tl_json["shutter_style"]["preset"] == "horology_iris"
     assert "horology_iris" in tl_json["transition_palettes"]
@@ -2120,7 +2120,7 @@ def run_self_test(custom_out_dir: Optional[str] = None) -> int:
         f"   • Shots & Trans  : {tl['total_shots']} shots + {tl['shutter_count']} × {ts['frames']}f `{ts['preset']}`\n"
         f"   • Overall ASL    : {tl['overall_asl']:.2f}s/shot (Target: [2.20s, 6.00s])\n"
         f"   • Dual-Track Mix : Director {tl['director_ratio_pct']:.1f}% vs Luxury {tl['luxury_ratio_pct']:.1f}% (Target: [10%, 35%])\n"
-        f"   • Deliverables   : 5 files (including timeline_25fps.json v3.0)\n"
+        f"   • Deliverables   : 5 files (including timeline_25fps.json v2.0)\n"
         f"   • SRT Cues       : {len(tl['director_srt_cues'])} director cues / {len(tl['luxury_srt_cues'])} luxury card cues (0ms overlap)"
     )
     return 0

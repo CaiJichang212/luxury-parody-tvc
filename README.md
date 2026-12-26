@@ -2,10 +2,10 @@
   <img src="assets/logo.svg" alt="Luxury Parody TVC Studio Logo" width="108" />
   <h1>Luxury Parody TVC Studio</h1>
   <p>
-    <strong>王左导演风平民特产反差顶奢大片工业管线 v3.0 · 将 2–20 元国民日用品端到端拍成千万级顶奢商业大片</strong>
+    <strong>王左导演风平民特产反差顶奢大片工业管线 v2.0 · 将 2–20 元国民日用品端到端拍成千万级顶奢商业大片</strong>
   </p>
   <p>
-    <em>End-to-end Antigravity plugin &amp; zero-copy Python/Swift engine (v3.0.0) that turns everyday budget goods into broadcast-grade 1080p25 luxury parody TVCs.</em>
+    <em>End-to-end Antigravity plugin &amp; zero-copy Python/Swift engine (v2.0) that turns everyday budget goods into broadcast-grade 1080p25 luxury parody TVCs.</em>
   </p>
 
   <p>
@@ -13,7 +13,7 @@
   </p>
 
   <p>
-    <a href="https://github.com/CaiJichang212/luxury-parody-tvc/releases"><img src="https://img.shields.io/badge/Version-v3.0.0-blue?style=flat-square" alt="Version" /></a>
+    <a href="https://github.com/CaiJichang212/luxury-parody-tvc/releases"><img src="https://img.shields.io/badge/Version-v2.0-blue?style=flat-square" alt="Version" /></a>
     <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-green?style=flat-square" alt="License" /></a>
     <img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python" />
     <img src="https://img.shields.io/badge/Renderer-Swift_CoreGraphics_1080p25-F05138?style=flat-square&logo=swift&logoColor=white" alt="Swift CoreGraphics" />
@@ -37,7 +37,7 @@
 > **一句话定位**：输入一个 2–20 元平民单品 → 经由 5 路统一 SSOT 严审编译、两波次物理锁锚 + `GeminiAppPlugin v2.1` `brief_path` 零弹窗 3 槽并发、Apple M4 本地媒体引擎（`~31–38s` 沙箱 / `~15–22s` 硬件）→ 一键交付 **1080p25 成片 + 16:9 / 4:3 B 站双封面 + 剪映 7 轨草稿 + `finalize` 广播级终验报告**。
 
 <a id="features"></a>
-## ✨ v3.0.0 核心特性
+## ✨ v2.0 核心特性
 
 - **防 AI 退化瘦身（首屏税 `-89.4%`）**：`SKILL.md` 瘦身至 **`≤90 行 / <8 KB`**，补齐中英双语 `Use when` / `Do NOT use when` 路由边界，清零 22 条过拟合事故散文与个人路径，L3 美学词典按需加载，新增精简 `worker.md` 反加码契约。
 - **纯净 `GeminiAppPlugin v2.1` 零弹窗协同**：`tvc_visual_bundler.py` 与 `tvc_vo_timeline.py` 自动产出符合 v2.1 Schema 的 `dispatch_manifest.json`（`brief_path` + `≤24` 字短 `title` + `task_type="code"` + `timeout_min`），主控直走 MCP `dispatch(brief_path)` + `wait_done` 零错峰 3 槽并发（**0 次 `BypassSandbox` 弹窗**），并精准分流 `exit 20 / 16 / 21 / 23`（`exit 16` 自动产出 `followup_missing_*.md`）。
@@ -63,7 +63,7 @@
 <a id="rule-enforcement"></a>
 ## 🛡️ 规则–强制手段对照表（Rule–Enforcement Matrix）
 
-| 缺陷 / 规则 | 强制承载层 | v3.0.0 确定性实现 |
+| 缺陷 / 规则 | 强制承载层 | v2.0 确定性实现 |
 | :--- | :--- | :--- |
 | **MC-01 注册表并发撞车** | 代码 + `flock` 锁 | 向上自动寻址 `.agents/tvc_series_registry.json` + ISO-8601 排序 + `preflight --reserve` `4h TTL` 原子预占锁 |
 | **MC-02 套话三重假阳性** | 单一函数 SSOT | `engine.scan_positive_cliches` 排除元字段 + 大小写精确剥离 `NO`/`NEVER` + `\bcavern\b` |
@@ -76,9 +76,9 @@
 ---
 
 <a id="benchmarks"></a>
-## ⚡ Apple M4 沙箱效能对比（v2.0 → v3.0）
+## ⚡ Apple M4 沙箱效能对比（v1.0 → v2.0）
 
-| 维度 | v2.0.0 基线 | v3.0.0 目标 / 实测档 |
+| 维度 | v1.0 基线 | v2.0 目标 / 实测档 |
 | :--- | :--- | :--- |
 | **首屏上下文税** | `77.1 KB` | **`~8.2 KB` (`-89.4%`)** |
 | **`SKILL.md` 体积** | `252 行 / 24.4 KB` | **`89 行 / <8 KB` (`-68%`)** |
@@ -112,7 +112,7 @@ python3 "$SKILL_DIR/engine/tvc_compile_renderer.py" compile-only
 ## 🔧 CLI 速查与目录结构
 
 <details>
-<summary><strong>点击展开：v3.0.0 核心 CLI 与目录树</strong></summary>
+<summary><strong>点击展开：v2.0 核心 CLI 与目录树</strong></summary>
 
 ```bash
 # Step 0: Preflight & 4h 原子预占锁
@@ -141,9 +141,9 @@ python3 "$SKILL_DIR/engine/tvc_ops.py" finalize --project-dir "<PROJ>" --spec "<
 
 ```text
 luxury-parody-tvc/
-├── plugin.json                              # 插件元数据（v3.0.0）
+├── plugin.json                              # 插件元数据（v2.0.0）
 ├── README.md / README_EN.md                 # 中英双语文档
-├── tests/test_v3_regression.py              # v3.0 自动化回归单测 + /no-prose 预算红线
+├── tests/test_v2_regression.py              # v2.0 自动化回归单测 + /no-prose 预算红线
 ├── eval/blind_ablation_protocol.md          # 三臂盲测消融协议
 └── skills/luxury-parody-tvc/
     ├── SKILL.md                             # <=90 行 / <8 KB 防退化核心契约
@@ -162,8 +162,8 @@ luxury-parody-tvc/
 
 | 版本 | 核心里程碑 |
 | :--- | :--- |
-| **`v3.0.0`** | 5 路 SSOT 收敛、防退化瘦身（`-89.4%` 首屏税）、Mode A/B/C + `worker.md`、纯净 `GeminiAppPlugin v2.1` `brief_path` 零弹窗 3 槽并发、`4h TTL` 原子预占锁、零静默降级、M4 沙箱媒体引擎 `3.4×` 提速与完整回归测试门禁 |
-| **`v2.0.0`** | 8 大顶奢美学母版、7 套无齿孔光学转场、25fps 严审编译器、两波次 G0 锁锚编包、DSP `-14 LUFS` 母带、Swift CoreGraphics 渲染与剪映 7 轨草稿导出 |
+| **`v2.0`** | 5 路 SSOT 收敛、防退化瘦身（`-89.4%` 首屏税）、Mode A/B/C + `worker.md`、纯净 `GeminiAppPlugin v2.1` `brief_path` 零弹窗 3 槽并发、`4h TTL` 原子预占锁、零静默降级、M4 沙箱媒体引擎 `3.4×` 提速与完整回归测试门禁 |
+| **`v1.0`** | 8 大顶奢美学母版、7 套无齿孔光学转场、25fps 严审编译器、两波次 G0 锁锚编包、DSP `-14 LUFS` 母带、Swift CoreGraphics 渲染与剪映 7 轨草稿导出 |
 
 ---
 

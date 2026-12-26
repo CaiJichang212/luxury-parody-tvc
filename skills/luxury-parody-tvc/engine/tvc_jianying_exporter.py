@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Luxury Parody TVC v3.0.0 — Pure-Stdlib JianYing Pro 7-Track Draft, Dual SRT, Dynamic QA Storyboard & Bilibili Copy Exporter
+Luxury Parody TVC v2.0 — Pure-Stdlib JianYing Pro 7-Track Draft, Dual SRT, Dynamic QA Storyboard & Bilibili Copy Exporter
 
 Capabilities (100% Python 3 Standard Library; calls ffprobe only for optional .mp4 video clips):
   1. Re-syncs millisecond-accurate `03_director_narration.srt` (Track A) & `04_luxury_slogan_cards.srt` (Track B)
@@ -1231,7 +1231,7 @@ def export_jianying_draft(
 
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Luxury Parody TVC v3.0.0 — JianYing Pro 7-Track Draft, Dual SRT, Dynamic QA Storyboard & Bilibili Copy Exporter"
+        description="Luxury Parody TVC v2.0 — JianYing Pro 7-Track Draft, Dual SRT, Dynamic QA Storyboard & Bilibili Copy Exporter"
     )
     parser.add_argument("--project-dir", required=True, help="Project root directory")
     parser.add_argument("--spec", default=None, help="Optional path to *spec*.json")

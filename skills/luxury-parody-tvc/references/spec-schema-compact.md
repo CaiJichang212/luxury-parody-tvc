@@ -1,4 +1,4 @@
-# `spec.json` Compact Schema & Strict Compiler Contract (L3 · v3.0)
+# `spec.json` Compact Schema & Strict Compiler Contract (L3 · v2.0)
 
 > **Zero Source-Read Rule**: Use this cheatsheet directly to author `<PROJ>/spec.json`. **NEVER** read `build_tvc_package.py`, `engine/*.py`, full `tvc_series_registry.json`, or historical `spec.json` files just to check schema keys.
 

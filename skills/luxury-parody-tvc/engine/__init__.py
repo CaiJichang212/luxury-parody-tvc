@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Luxury Parody TVC Studio v3.0.0 — Single Source of Truth (SSOT) Constants, Contracts & Helpers.
+Luxury Parody TVC Studio v2.0 — Single Source of Truth (SSOT) Constants, Contracts & Helpers.
 Pure Python 3 standard library only (zero pip dependencies).
 """
 
@@ -17,7 +17,7 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-VERSION = "3.0.0"
+VERSION = "2.0.0"
 FPS = 25
 WIDTH = 1920
 HEIGHT = 1080
@@ -697,7 +697,7 @@ def resolve_transition_style(
 ) -> Dict[str, Any]:
     """
     Normalize transition preset from `timeline` or `spec` (`transition_style` / `transition_preset` / `shutter_style`)
-    into a unified v3.0 sprocket-free transition palette dict.
+    into a unified v2.0 sprocket-free transition palette dict.
     """
     spec = spec or {}
     timeline = timeline or {}

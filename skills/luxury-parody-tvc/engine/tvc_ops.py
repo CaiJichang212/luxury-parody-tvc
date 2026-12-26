@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Luxury Parody TVC Studio v3.0.0 — Operations, Preflight, Registry Locks, Pure-Stdlib Asset Audits & Finalize QA CLI.
+Luxury Parody TVC Studio v2.0 — Operations, Preflight, Registry Locks, Pure-Stdlib Asset Audits & Finalize QA CLI.
 Pure Python 3 standard library only (calls ffmpeg/ffprobe via subprocess where media decoding is required).
 
 Subcommands:
@@ -248,7 +248,7 @@ def _run_env_check_data(project_dir: Path, write_manifest: bool = True) -> Dict[
     sw_line = out_sw.splitlines()[0] if rc_sw == 0 and out_sw else None
 
     manifest = {
-        "schema_version": "3.0",
+        "schema_version": "2.0",
         "engine_version": VERSION,
         "checked_at": _now_iso(),
         "project_dir": str(project_dir),
@@ -285,11 +285,11 @@ def cmd_env_check(args: argparse.Namespace) -> int:
 
 
 # ---------------------------------------------------------------------------
-# Subcommand 2: probe-backends (v3.0 flock + exit 16/21 rejection + read-only --show)
+# Subcommand 2: probe-backends (v2.0 flock + exit 16/21 rejection + read-only --show)
 # ---------------------------------------------------------------------------
 def _default_health_doc() -> Dict[str, Any]:
     return {
-        "schema_version": "3.0",
+        "schema_version": "2.0",
         "updated_at": _now_iso(),
         "backends": {
             b: {
@@ -671,7 +671,7 @@ def _build_registry_entry(spec_path: Path, timeline_path: Optional[Path] = None)
         "transition_preset": trans["preset"],
         "shot_count": shot_count,
         "total_duration_sec": round(float(tl.get("total_duration_sec") or 0.0), 3),
-        "schema_version": str(tl.get("schema_version") or spec.get("schema_version") or "3.0"),
+        "schema_version": str(tl.get("schema_version") or spec.get("schema_version") or "2.0"),
         "cliche_tags_detected": _detect_cliches(spec),
     }
 
@@ -708,7 +708,7 @@ def _load_registry_raw(registry_path: Path) -> Dict[str, Any]:
                 return doc
         except Exception:
             pass
-    return {"schema_version": "3.0", "projects": [], "in_flight": []}
+    return {"schema_version": "2.0", "projects": [], "in_flight": []}
 
 
 def _write_registry_locked(
@@ -738,7 +738,7 @@ def _write_registry_locked(
         preset_counts[p] = preset_counts.get(p, 0) + 1
 
     payload: Dict[str, Any] = {
-        "schema_version": "3.0",
+        "schema_version": "2.0",
         "updated_at": _now_iso(),
         "total_projects": len(ordered),
         "active_in_flight_count": len(active_in_flight),
@@ -1895,7 +1895,7 @@ def _emit_qa_output(
     report_path = project_dir / "docs" / "qa_verify_report.json"
     report_path.parent.mkdir(parents=True, exist_ok=True)
     report_payload = {
-        "schema_version": "3.0",
+        "schema_version": "2.0",
         "verified_at": _now_iso(),
         "project_dir": str(project_dir),
         "final_mp4": str(final_mp4) if final_mp4 else None,

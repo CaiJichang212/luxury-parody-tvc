@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Luxury Parody TVC Studio v3.0.0 — Automated Regression Gate & /no-prose Hygiene Test Suite.
+Luxury Parody TVC Studio v2.0 — Automated Regression Gate & /no-prose Hygiene Test Suite.
 
 Run all unit tests:
   python3 -m unittest discover -s tests -p "test_*.py" -v
 
 Run 8 historical real spec.json regression verification (non-destructive, outputs to /tmp):
-  python3 tests/test_v3_regression.py --verify-real-specs
+  python3 tests/test_v2_regression.py --verify-real-specs
 """
 
 from __future__ import annotations
@@ -76,7 +76,7 @@ def _make_dummy_wav(path: Path, dur_sec: float = 2.0, sr: int = 48000, ch: int =
     return path
 
 
-class TestV3Regression(unittest.TestCase):
+class TestV2Regression(unittest.TestCase):
     def setUp(self) -> None:
         self.base_spec = compiler.build_self_test_spec()
 
@@ -115,7 +115,7 @@ class TestV3Regression(unittest.TestCase):
     # 2. MC-01: Registry Auto-Discovery, ISO-8601 Sort & 4h TTL flock Lock
     # ------------------------------------------------------------------
     def test_03_mc01_registry_discovery_iso_sort_and_4h_ttl_in_flight_lock(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="tvc_v3_reg_") as td:
+        with tempfile.TemporaryDirectory(prefix="tvc_v2_reg_") as td:
             root = Path(td)
             reg_path = root / ".agents" / "tvc_series_registry.json"
             proj_a = root / "2026-12-23" / "proj_a"
@@ -128,7 +128,7 @@ class TestV3Regression(unittest.TestCase):
             reg_path.write_text(
                 json.dumps(
                     {
-                        "schema_version": "3.0",
+                        "schema_version": "2.0",
                         "projects": [
                             {
                                 "project_slug": "z_older",
@@ -213,14 +213,14 @@ class TestV3Regression(unittest.TestCase):
         norm, _ = compiler.validate_and_normalize_spec(copy.deepcopy(self.base_spec))
         tl = compiler.compile_timeline(norm)
         tl_json = tl["timeline_25fps"]
-        self.assertEqual(tl_json["schema_version"], "3.0")
+        self.assertEqual(tl_json["schema_version"], "2.0")
         self.assertEqual(set(tl_json["transition_palettes"].keys()), set(engine.TRANSITION_PALETTES.keys()))
         last_shot = [e for e in tl_json["events"] if e["event_type"] == "shot"][-1]
         self.assertEqual(last_shot["image_rel"], "assets/frames/S35.jpg")
         self.assertEqual(last_shot["bg_image_rel"], "assets/frames/S35_bg.jpg")
 
     def test_05_mc03_contact_sheet_dedupes_endcard_bg_and_composed(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="tvc_v3_cs_") as td:
+        with tempfile.TemporaryDirectory(prefix="tvc_v2_cs_") as td:
             proj = Path(td)
             fdir = proj / "assets" / "frames"
             _make_dummy_png(fdir / "S01.png", 640, 360)
@@ -239,7 +239,7 @@ class TestV3Regression(unittest.TestCase):
     # 4. GeminiAppPlugin v2.1 Contract Tests (Manifest, Exit 16/20/21, Followup)
     # ------------------------------------------------------------------
     def test_06_v21_dispatch_manifests_schema_and_zero_deprecated_timeout(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="tvc_v3_v21_") as td:
+        with tempfile.TemporaryDirectory(prefix="tvc_v2_v21_") as td:
             proj = Path(td)
             spec_p = proj / "spec.json"
             spec_p.write_text(json.dumps(self.base_spec, ensure_ascii=False), encoding="utf-8")
@@ -270,7 +270,7 @@ class TestV3Regression(unittest.TestCase):
             self.assertGreaterEqual(vo_mf["batch_count"], 2)
 
     def test_07_v21_probe_backends_rejects_exit_16_21_and_readonly_show(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="tvc_v3_health_") as td:
+        with tempfile.TemporaryDirectory(prefix="tvc_v2_health_") as td:
             hfile = Path(td) / "health.json"
             # --show on nonexistent file must NOT create it (strictly read-only)
             rc_show = tvc_ops.main(["probe-backends", "--health-file", str(hfile), "--show"])
@@ -296,7 +296,7 @@ class TestV3Regression(unittest.TestCase):
             self.assertNotEqual(data["backends"]["gemini_app_tts"]["status"], "cooldown_429")
 
     def test_08_v21_auto_followup_missing_files_on_wave1_wave2_and_vo(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="tvc_v3_fu_") as td:
+        with tempfile.TemporaryDirectory(prefix="tvc_v2_fu_") as td:
             proj = Path(td)
             spec_p = proj / "spec.json"
             spec_p.write_text(json.dumps(self.base_spec, ensure_ascii=False), encoding="utf-8")
@@ -334,7 +334,7 @@ class TestV3Regression(unittest.TestCase):
         self.assertEqual(rc5["status"], "FAIL")
 
     def test_10_d6_empty_srt_fails_verify_all(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="tvc_v3_srt_") as td:
+        with tempfile.TemporaryDirectory(prefix="tvc_v2_srt_") as td:
             proj = Path(td)
             (proj / "03_director_narration.srt").write_text("", encoding="utf-8")
             (proj / "04_luxury_slogan_cards.srt").write_text("", encoding="utf-8")
@@ -345,7 +345,7 @@ class TestV3Regression(unittest.TestCase):
             self.assertIn("EMPTY SRT", srt_chk["measured"])
 
     def test_11_d6_jianying_exporter_fails_on_missing_end_jpg_or_vo_wav(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="tvc_v3_jy_") as td:
+        with tempfile.TemporaryDirectory(prefix="tvc_v2_jy_") as td:
             proj = Path(td)
             res = compiler.compile_package(copy.deepcopy(self.base_spec), proj)
             tl = res["timeline"]["timeline_25fps"]
@@ -371,7 +371,7 @@ class TestV3Regression(unittest.TestCase):
             self.assertIn("S01_A.wav", str(ctx2.exception))
 
     def test_12_d6_audio_master_fails_on_missing_vo_wav(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="tvc_v3_am_") as td:
+        with tempfile.TemporaryDirectory(prefix="tvc_v2_am_") as td:
             proj = Path(td)
             compiler.compile_package(copy.deepcopy(self.base_spec), proj)
             proc = subprocess.run(
@@ -381,7 +381,7 @@ class TestV3Regression(unittest.TestCase):
             self.assertNotEqual(proc.returncode, 0, "tvc_audio_master.py must exit non-zero when VO WAVs are missing!")
 
     def test_13_d6_swift_renderer_fails_on_missing_frame_and_end_jpg(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="tvc_v3_sw_") as td:
+        with tempfile.TemporaryDirectory(prefix="tvc_v2_sw_") as td:
             proj = Path(td)
             res = compiler.compile_package(copy.deepcopy(self.base_spec), proj)
             tl = res["timeline"]["timeline_25fps"]
@@ -410,7 +410,7 @@ class TestV3Regression(unittest.TestCase):
             self.assertNotEqual(proc2.returncode, 0, "Swift renderer must fail non-zero on missing _end.jpg!")
 
     def test_14_d6_vo_sync_atempo_cap_and_plus3s_warn_vs_exit2(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="tvc_v3_vo_") as td:
+        with tempfile.TemporaryDirectory(prefix="tvc_v2_vo_") as td:
             proj = Path(td)
             spec = copy.deepcopy(self.base_spec)
             spec_p = proj / "spec.json"
@@ -538,7 +538,7 @@ class TestV3Regression(unittest.TestCase):
     # 8. Deep Audit Regression Tests (Bugs 1-7 Fixed in Review Pass)
     # ------------------------------------------------------------------
     def test_17_black_frame_endcard_fails_and_fake_cover_rejected(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="tvc_v3_blk_") as td:
+        with tempfile.TemporaryDirectory(prefix="tvc_v2_blk_") as td:
             proj = Path(td)
             blk_mp4 = proj / "black.mp4"
             subprocess.run(
@@ -564,7 +564,7 @@ class TestV3Regression(unittest.TestCase):
             self.assertIn("16:9 cover", cov_msg)
 
     def test_18_verify_wave2_endcard_alignment_prompt_sanitization_and_stale_cleanup(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="tvc_v3_w2align_") as td:
+        with tempfile.TemporaryDirectory(prefix="tvc_v2_w2align_") as td:
             proj = Path(td)
             spec = copy.deepcopy(self.base_spec)
             spec["acts"][-1]["shots"][-1]["image_rel"] = "assets/frames/S35.jpg"
@@ -591,7 +591,7 @@ class TestV3Regression(unittest.TestCase):
             self.assertEqual(list((proj / "docs").glob("followup_missing_wave2_*.md")), [])
 
     def test_19_vo_sync_rerun_idempotency_never_stacks_atempo_over_108(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="tvc_v3_idem_") as td:
+        with tempfile.TemporaryDirectory(prefix="tvc_v2_idem_") as td:
             proj = Path(td)
             spec = copy.deepcopy(self.base_spec)
             spec_p = proj / "spec.json"
@@ -633,7 +633,7 @@ class TestV3Regression(unittest.TestCase):
             self.assertAlmostEqual(d2, d3, delta=0.05, msg=f"In-place rerun stacked atempo! d2={d2:.3f}s vs d3={d3:.3f}s")
 
     def test_20_concurrent_dispatch_manifest_and_jianying_card_ssot_and_normalize_frames(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="tvc_v3_misc_") as td:
+        with tempfile.TemporaryDirectory(prefix="tvc_v2_misc_") as td:
             proj = Path(td)
             spec_p = proj / "spec.json"
             spec_p.write_text(json.dumps(self.base_spec, ensure_ascii=False), encoding="utf-8")
@@ -673,7 +673,7 @@ class TestV3Regression(unittest.TestCase):
             self.assertEqual(tvc_ops.read_image_dims_stdlib(proj / "assets" / "frames" / "S01.jpg"), (1920, 1080))
 
     def test_21_swift_all_fail_fast_and_chunk_cleanup(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="tvc_v3_swfail_") as td:
+        with tempfile.TemporaryDirectory(prefix="tvc_v2_swfail_") as td:
             proj = Path(td)
             res = compiler.compile_package(copy.deepcopy(self.base_spec), proj)
             tl = res["timeline"]["timeline_25fps"]
@@ -706,11 +706,11 @@ class TestV3Regression(unittest.TestCase):
     def test_22_v21_followup_dir_contract_and_preflight_date_parent_hint(self) -> None:
         skill_md = (SKILL_ROOT / "SKILL.md").read_text(encoding="utf-8")
         self.assertIn("followup(dir, task_id, text_path=...)", skill_md)
-        with tempfile.TemporaryDirectory(prefix="tvc_v3_pfhint_") as td:
+        with tempfile.TemporaryDirectory(prefix="tvc_v2_pfhint_") as td:
             root = Path(td)
             (root / ".agents").mkdir(parents=True, exist_ok=True)
             (root / ".agents" / "tvc_series_registry.json").write_text(
-                json.dumps({"schema_version": "3.0", "projects": [], "in_flight": []}),
+                json.dumps({"schema_version": "2.0", "projects": [], "in_flight": []}),
                 encoding="utf-8",
             )
             proj = root / "2026-12-24" / "smoke_proj"
@@ -735,7 +735,7 @@ class TestV3Regression(unittest.TestCase):
         self.assertIn("spec-schema-compact.md", skill_md)
         self.assertIn("Never read `build_tvc_package.py`", skill_md)
 
-        with tempfile.TemporaryDirectory(prefix="tvc_v3_copy_") as td:
+        with tempfile.TemporaryDirectory(prefix="tvc_v2_copy_") as td:
             proj = Path(td)
             spec = copy.deepcopy(self.base_spec)
             res = compiler.compile_package(spec, proj, registry_path=None)
@@ -776,7 +776,7 @@ def verify_real_specs() -> int:
         print(f"WARN: expected 8 spec.json files, found {len(specs)}")
 
     failures = 0
-    with tempfile.TemporaryDirectory(prefix="tvc_v3_realspecs_") as td:
+    with tempfile.TemporaryDirectory(prefix="tvc_v2_realspecs_") as td:
         for idx, sp in enumerate(specs, start=1):
             spec_data = json.loads(sp.read_text(encoding="utf-8"))
             cliches = engine.scan_positive_cliches(spec_data)

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Luxury Parody TVC v3.0.0 — 8-Archetype Cinema Audio Mastering & Foley DSP Engine
+Luxury Parody TVC v2.0 — 8-Archetype Cinema Audio Mastering & Foley DSP Engine
 
 Generates frame-accurate 48kHz stereo broadcast deliverables in `<project_dir>/assets/audio/`:
   1. vo_full_48k.wav     (Dual-persona VO: near-field clarity Track A + warm chest/2.4s hall Track B)
@@ -1113,7 +1113,7 @@ def resolve_path(project_dir: Path, raw: str | None) -> Path | None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Luxury Parody TVC v3.0.0 — 8-Archetype Stereo Audio Mastering & 7-Preset Transition Foley Engine"
+        description="Luxury Parody TVC v2.0 — 8-Archetype Stereo Audio Mastering & 7-Preset Transition Foley Engine"
     )
     parser.add_argument("--project-dir", required=True, help="Project root directory containing timeline_25fps.json")
     parser.add_argument("--timeline", default="timeline_25fps.json", help="Path to timeline_25fps.json (relative or abs)")

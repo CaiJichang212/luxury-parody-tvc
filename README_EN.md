@@ -2,7 +2,7 @@
   <img src="assets/logo.svg" alt="Luxury Parody TVC Studio Logo" width="108" />
   <h1>Luxury Parody TVC Studio</h1>
   <p>
-    <strong>End-to-End Antigravity Plugin &amp; Zero-Copy Engine (v3.0.0) for Wang Zuo-Style Luxury Parody TVCs</strong>
+    <strong>End-to-End Antigravity Plugin &amp; Zero-Copy Engine (v2.0) for Wang Zuo-Style Luxury Parody TVCs</strong>
   </p>
   <p>
     <em>Turn everyday 2–20 RMB budget items into broadcast-grade 1080p25 haute-luxury parody commercials.</em>
@@ -13,7 +13,7 @@
   </p>
 
   <p>
-    <a href="https://github.com/CaiJichang212/luxury-parody-tvc/releases"><img src="https://img.shields.io/badge/Version-v3.0.0-blue?style=flat-square" alt="Version" /></a>
+    <a href="https://github.com/CaiJichang212/luxury-parody-tvc/releases"><img src="https://img.shields.io/badge/Version-v2.0-blue?style=flat-square" alt="Version" /></a>
     <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-green?style=flat-square" alt="License" /></a>
     <img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python" />
     <img src="https://img.shields.io/badge/Renderer-Swift_CoreGraphics_1080p25-F05138?style=flat-square&logo=swift&logoColor=white" alt="Swift CoreGraphics" />
@@ -37,7 +37,7 @@
 > **In one sentence**: Feed any everyday budget item → compile via unified 5-way SSOT strict linting, dispatch zero-popup 3-slot anchored visuals & dual-batch VO via `GeminiAppPlugin v2.1` `brief_path`, and run the `3.4×` faster Apple M4 local media engine → deliver a **1080p25 master MP4 + 16:9 & 4:3 Bilibili covers + 7-track Jianying draft + `finalize` broadcast QA report**.
 
 <a id="features"></a>
-## ✨ Key Features in v3.0.0
+## ✨ Key Features in v2.0
 
 - **Anti-Degradation Slimming (`-89.4%` Context Tax)**: `SKILL.md` trimmed to **`≤90 lines / <8 KB`** with bilingual `Use when` / `Do NOT use when` routing boundaries, zero overfitted Appendix B prose, on-demand L3 references, and a concise `worker.md` anti-escalation contract.
 - **Pure `GeminiAppPlugin v2.1` Zero-Popup Synergy**: `tvc_visual_bundler.py` and `tvc_vo_timeline.py` emit v2.1 `dispatch_manifest.json` (`brief_path`, `≤24`-char `title`, `task_type="code"`, `timeout_min`). Coordinator dispatches directly via MCP `dispatch(brief_path)` + `wait_done` with zero stagger sleep (**0 `BypassSandbox` popups**) and deterministic handling for `exit 20 / 16 / 21 / 23` (`exit 16` auto-generates `followup_missing_*.md`).
@@ -63,7 +63,7 @@
 <a id="rule-enforcement"></a>
 ## 🛡️ Rule–Enforcement Matrix
 
-| Failure Mode / Rule | Enforcement Layer | v3.0.0 Implementation |
+| Failure Mode / Rule | Enforcement Layer | v2.0 Implementation |
 | :--- | :--- | :--- |
 | **MC-01 Registry Collisions** | Code + `flock` | Upward `.agents/tvc_series_registry.json` discovery + ISO-8601 sort + `preflight --reserve` `4h TTL` atomic lock |
 | **MC-02 Cliché False Positives** | Single SSOT Function | `engine.scan_positive_cliches` excludes metadata, strips uppercase `NO`/`NEVER` clauses, uses `\bcavern\b` |
@@ -76,9 +76,9 @@
 ---
 
 <a id="benchmarks"></a>
-## ⚡ Apple M4 Sandbox Performance (v2.0 → v3.0)
+## ⚡ Apple M4 Sandbox Performance (v1.0 → v2.0)
 
-| Metric | v2.0.0 Baseline | v3.0.0 Target |
+| Metric | v1.0 Baseline | v2.0 Target |
 | :--- | :--- | :--- |
 | **Initial Context Tax** | `77.1 KB` | **`~8.2 KB` (`-89.4%`)** |
 | **`SKILL.md` Size** | `252 lines / 24.4 KB` | **`89 lines / <8 KB` (`-68%`)** |
@@ -112,7 +112,7 @@ python3 "$SKILL_DIR/engine/tvc_compile_renderer.py" compile-only
 ## 🔧 CLI Reference & Directory Layout
 
 <details>
-<summary><strong>Expand: Core v3.0.0 CLI Commands & Tree</strong></summary>
+<summary><strong>Expand: Core v2.0 CLI Commands & Tree</strong></summary>
 
 ```bash
 python3 "$SKILL_DIR/engine/tvc_ops.py" preflight --project-dir "<PROJ>" --write-env
@@ -141,8 +141,8 @@ python3 "$SKILL_DIR/engine/tvc_ops.py" finalize --project-dir "<PROJ>" --spec "<
 
 | Version | Highlights |
 | :--- | :--- |
-| **`v3.0.0`** | 5-way SSOT convergence, `-89.4%` anti-degradation doc slimming, Mode A/B/C + `worker.md`, pure `GeminiAppPlugin v2.1` `brief_path` zero-popup 3-slot synergy, `4h TTL` atomic registry lock, zero silent fallbacks, `3.4×` Apple M4 media acceleration, and full regression test suite |
-| **`v2.0.0`** | 8 luxury archetypes, 7 sprocket-free optical transitions, strict 25fps compiler, two-wave G0 anchor bundling, DSP `-14 LUFS` mastering, Swift CoreGraphics rendering, and 7-track Jianying exporter |
+| **`v2.0`** | 5-way SSOT convergence, `-89.4%` anti-degradation doc slimming, Mode A/B/C + `worker.md`, pure `GeminiAppPlugin v2.1` `brief_path` zero-popup 3-slot synergy, `4h TTL` atomic registry lock, zero silent fallbacks, `3.4×` Apple M4 media acceleration, and full regression test suite |
+| **`v1.0`** | 8 luxury archetypes, 7 sprocket-free optical transitions, strict 25fps compiler, two-wave G0 anchor bundling, DSP `-14 LUFS` mastering, Swift CoreGraphics rendering, and 7-track Jianying exporter |
 
 ---
 

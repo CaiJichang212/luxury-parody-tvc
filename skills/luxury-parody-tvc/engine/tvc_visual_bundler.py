@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Luxury Parody TVC Studio v3.0.0 — Two-Wave Visual Asset Bundler (Pure GeminiAppPlugin v2.1 Dispatch Contract).
+Luxury Parody TVC Studio v2.0 — Two-Wave Visual Asset Bundler (Pure GeminiAppPlugin v2.1 Dispatch Contract).
 Pure Python 3 standard library only (calls ffmpeg only for crop-edge).
 
 Subcommands:

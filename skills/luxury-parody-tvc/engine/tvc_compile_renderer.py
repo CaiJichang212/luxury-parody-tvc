@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Luxury Parody TVC Studio v3.0.0 — Sandbox-Safe Swift Compiler Cache & Render Orchestrator.
+"""Luxury Parody TVC Studio v2.0 — Sandbox-Safe Swift Compiler Cache & Render Orchestrator.
 
 Zero external pip dependencies (Python 3 stdlib only).
 - Always forces TMPDIR=/tmp and swiftc -module-cache-path /tmp/luxury_tvc_swift_cache
   so Standard Sandbox execution NEVER hits /var/folders permission errors.
 - Caches compiled binary by SHA-256 of tvc_render_engine.swift in
-  /tmp/luxury_tvc_engine_v3/tvc_render_<sha12> for instant 0s cross-project reuse.
+  /tmp/luxury_tvc_engine_v2/tvc_render_<sha12> for instant 0s cross-project reuse.
 - Default sandbox profile: 6 workers x libx264 -preset veryfast -crf 17 -threads 2
   (auto-probes h264_videotoolbox in 50ms when running outside sandbox).
 """
@@ -28,7 +28,7 @@ from typing import Any, Dict, List, Optional
 
 ENGINE_DIR = Path(__file__).resolve().parent
 SWIFT_SRC = ENGINE_DIR / "tvc_render_engine.swift"
-CACHE_DIR = Path("/tmp/luxury_tvc_engine_v3")
+CACHE_DIR = Path("/tmp/luxury_tvc_engine_v2")
 SWIFT_MODULE_CACHE = Path("/tmp/luxury_tvc_swift_cache")
 
 
@@ -278,7 +278,7 @@ def mux_final_mp4(project_dir: Path, timeline_path: Path, spec_path: Optional[Pa
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Luxury Parody TVC v3.0.0 — Sandbox-Safe Swift Render Compiler & Orchestrator"
+        description="Luxury Parody TVC v2.0 — Sandbox-Safe Swift Render Compiler & Orchestrator"
     )
     parser.add_argument("--compile-only", action="store_true", help="Compile & cache Swift engine binary only")
     parser.add_argument("--force-rebuild", action="store_true", help="Force recompile ignoring SHA-256 cache")

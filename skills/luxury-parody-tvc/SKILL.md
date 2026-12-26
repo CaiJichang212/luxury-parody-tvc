@@ -9,7 +9,7 @@ description: >-
   or generic subtitle/FFmpeg editing.
 ---
 
-# Luxury Parody TVC Studio v3.0.0
+# Luxury Parody TVC Studio v2.0
 
 Zero-copy industrial pipeline turning 2–20 RMB budget items into broadcast-grade 1080p25 Wang Zuo-style luxury parody TVCs (`80%` deadpan director Track A ↔ `20%` hall-reverb luxury Track B). Resolve `$SKILL_DIR` to this skill directory; **zero personal paths, zero ad-hoc project scripts (`0 LOC`)**.
 
