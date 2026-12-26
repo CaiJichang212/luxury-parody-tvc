@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Luxury Parody TVC Studio v2.0 — Single Source of Truth (SSOT) Constants, Contracts & Helpers.
+Luxury Parody TVC Studio v2.1 — Single Source of Truth (SSOT) Constants, Contracts & Helpers.
 Pure Python 3 standard library only (zero pip dependencies).
 """
 
 from __future__ import annotations
 
+import datetime as dt
 import fcntl
 import glob
 import json
@@ -15,9 +16,9 @@ import re
 import shutil
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
-VERSION = "2.0.0"
+VERSION = "2.1.0"
 FPS = 25
 WIDTH = 1920
 HEIGHT = 1080
@@ -277,17 +278,37 @@ VALID_NAMING_ALGORITHMS = frozenset({
     "nickname_negative_space",
 })
 
-# 50+ Chinese culinary, craft & geographical polyphone / rare-char pronunciation dictionary
+# 60+ Chinese culinary, craft & geographical polyphone / rare-char pronunciation dictionary
+# Phrase-first keys prevent bare ambiguous single-character keys ("熨"/"盛"/"磨"/"坊") from misleading TTS.
 POLYPHONE_DICT: Dict[str, str] = {
     "拐磨": "guǎi mò（传统石磨/拐磨读 mò；动词「磨浆/研磨」读 mó）",
     "景耀": "jǐng yào（蜀汉景耀年号读 jǐng yào，勿误读 jǐng rào）",
     "倒角": "dǎo jiǎo（机械微倒角读 dǎo jiǎo，上声）",
     "盛放": "chéng fàng（作动词「盛放/盛装」读 chéng，勿误读 shèng）",
     "盛装": "chéng zhuāng（作容器「盛装」读 chéng；作「盛装出席」读 shèng）",
+    "盛开": "shèng kāi（繁盛绽放读 shèng，勿误读 chéng）",
     "石磨": "shí mò（名词「石磨」读 mò，去声）",
     "磨浆": "mó jiāng（动词「磨浆」读 mó，阳平）",
+    "研磨": "yán mó（动词「研磨」读 mó，阳平）",
+    "磨坊": "mò fáng（传统石磨作坊读 mò fáng）",
+    "作坊": "zuō fáng（手工作坊读 zuō fáng，勿误读 zuò fǎng）",
+    "工坊": "gōng fāng（高定工坊读 gōng fāng，阴平，勿误读 fǎng）",
+    "熨帖": "yù tiē（服帖舒适读 yù tiē，勿误读 yùn）",
+    "熨烫": "yùn tàng（电熨斗熨烫读 yùn，勿误读 wèi）",
+    "省服": "shěng fú（省份之省读 shěng，勿误读 shàng 或 xǐng）",
+    "省菜": "shěng cài（省份之省读 shěng，勿误读 shàng 或 xǐng）",
+    "省份": "shěng fèn（省份之省读 shěng，勿误读 shàng）",
+    "全省": "quán shěng（省份之省读 shěng，勿误读 shàng）",
+    "脆壳": "cuì ké（口语「脆壳/外壳」读 ké，阳平，勿误读 qiào）",
+    "外壳": "wài ké（口语「外壳」读 ké，阳平，勿误读 qiào）",
+    "薄脆": "báo cuì（口语薄厚之薄读 báo，阳平，勿误读 bó）",
+    "薄片": "báo piàn（口语「薄片」读 báo，阳平，勿误读 bó）",
+    "削片": "xiāo piàn（斜刀「削片」读 xiāo，阴平，勿误读 xuē）",
+    "厚重": "hòu zhòng（重量/分量之重读 zhòng，去声，勿误读 chóng）",
+    "重达": "zhòng dá（重量之重读 zhòng，去声，勿误读 chóng）",
+    "复炸重油": "fù zhá chóng yóu（重复/重油之重读 chóng，阳平，勿误读 zhòng）",
+    "重油": "chóng yóu（重油/复炸重油读 chóng，阳平）",
     "咀嚼": "jǔ jué（书面「咀嚼」读 jué；口语「耐嚼/嚼劲」读 jiáo）",
-    "盛": "chéng（作动词「盛放/盛装」读 chéng，勿误读 shèng）",
     "腌": "yān（腌制/腌渍读 yān，勿误读 ā）",
     "酵": "jiào（发酵/酵母读 jiào，勿误读 xiào）",
     "麴": "qū（酒麴/麦麴读 qū，同「曲」）",
@@ -302,7 +323,6 @@ POLYPHONE_DICT: Dict[str, str] = {
     "膻": "shān（羊膻/去膻读 shān，阴平）",
     "酥": "sū（酥脆/酥松读 sū，阴平）",
     "嚼": "jiáo（口语耐嚼/嚼劲读 jiáo；书面「咀嚼」读 jué）",
-    "熨": "yùn（熨帖/熨烫读 yùn，去声，勿误读 wèi）",
     "镂": "lòu（镂空/精镂读 lòu，去声）",
     "镌": "juān（镌刻读 juān，阴平，勿误读 juàn）",
     "砥": "dǐ（砥砺/磨刀石读 dǐ，上声）",
@@ -326,8 +346,6 @@ POLYPHONE_DICT: Dict[str, str] = {
     "炖": "dùn（文火慢炖读 dùn，去声）",
     "榨": "zhà（榨菜/压榨读 zhà，去声）",
     "碾": "niǎn（石碾/碾压读 niǎn，上声）",
-    "磨": "mò（名词「石磨/拐磨」读 mò；动词「研磨/磨浆」读 mó）",
-    "坊": "fāng（作坊/工坊读 fāng，阴平，勿误读 fǎng）",
     "肆": "sì（食肆/市肆读 sì，去声）",
     "帛": "bó（丝帛/锦帛读 bó，阳平）",
     "缎": "duàn（绸缎/缎面光泽读 duàn，去声）",
@@ -335,6 +353,39 @@ POLYPHONE_DICT: Dict[str, str] = {
     "砾": "lì（砾岩/砂砾读 lì，去声，勿误读 shuò）",
     "阁": "gé（剑阁/楼阁读 gé，阳平，勿误读 gě）",
     "腮": "sāi（腮酸/两腮读 sāi，阴平）",
+}
+
+# Configurable high-risk consecutive 3rd-tone (上声) sandhi candidate table for TTS review
+SANDHI_CANDIDATE_DICT: Dict[str, str] = {
+    "懂老": "懂老（dǒng lǎo，连续上声高危变调，如「懂老式」须防误读「劳式」）",
+    "老省": "老省（lǎo shěng，连续上声变调提醒，须咬清「省 shěng」）",
+    "好手": "好手（hǎo shǒu，连续上声变调提醒）",
+    "老好": "老好（lǎo hǎo，连续上声变调提醒）",
+    "小碗": "小碗（xiǎo wǎn，连续上声变调提醒）",
+    "洗碗": "洗碗（xǐ wǎn，连续上声变调提醒）",
+    "冷饮": "冷饮（lěng yǐn，连续上声变调提醒）",
+    "手艺": "手艺（shǒu yì，注意与前接上声连读变调如「好手艺」「老手艺」）",
+    "里脊": "里脊（lǐ jǐ，连续上声须咬清，勿吞音或读成 jí）",
+    "老卤": "老卤（lǎo lǔ，连续上声变调提醒）",
+    "小火": "小火（xiǎo huǒ，连续上声变调提醒）",
+    "手打": "手打（shǒu dǎ，连续上声变调提醒）",
+    "水煮": "水煮（shuǐ zhǔ，连续上声变调提醒）",
+    "好酒": "好酒（hǎo jiǔ，连续上声变调提醒）",
+    "老酒": "老酒（lǎo jiǔ，连续上声变调提醒）",
+    "小米": "小米（xiǎo mǐ，连续上声变调提醒）",
+    "米粉": "米粉（mǐ fěn，连续上声变调提醒）",
+    "草果": "草果（cǎo guǒ，连续上声变调提醒）",
+    "冷水": "冷水（lěng shuǐ，连续上声变调提醒）",
+    "古法": "古法（gǔ fǎ，连续上声变调提醒）",
+    "小馆": "小馆（xiǎo guǎn，连续上声变调提醒）",
+    "老铁": "老铁（lǎo tiě，连续上声变调提醒）",
+    "把玩": "把玩（bǎ wán，前接上声或连读注意咬字）",
+    "打底": "打底（dǎ dǐ，连续上声变调提醒）",
+    "土产": "土产（tǔ chǎn，连续上声变调提醒）",
+    "手写": "手写（shǒu xiě，连续上声变调提醒）",
+    "手洗": "手洗（shǒu xǐ，连续上声变调提醒）",
+    "好米": "好米（hǎo mǐ，连续上声变调提醒）",
+    "好水": "好水（hǎo shuǐ，连续上声变调提醒）",
 }
 
 # MC-02 fixed: `\bcavern\b` with strict word boundary prevents false-positive on "cavernous"
@@ -490,16 +541,108 @@ def detect_is_french_caviar_topic(spec: Dict[str, Any]) -> bool:
     return any(k in blob for k in ("法餐", "法式", "french", "鹅肝", "松露"))
 
 
+def canonical_output_stem(project_dir: str | Path, outer_title: str) -> tuple[str, str]:
+    """
+    Shared SSOT output stem resolver for renderer, JianYing exporter & ops:
+    - Walks upward from `project_dir` (including `project_dir` itself and ancestors) to locate
+      a `YYYY-MM-DD` date directory prefix; falls back to today's ISO date.
+    - Normalizes `outer_title` by stripping leading/trailing spaces & punctuation, removing
+      illegal filename characters, and collapsing internal spaces/underscores cleanly.
+    Returns `(date_prefix, clean_title)`.
+    """
+    p = Path(project_dir).expanduser()
+    try:
+        resolved = p.resolve()
+    except OSError:
+        resolved = p
+
+    date_prefix = ""
+    for part in reversed(resolved.parts):
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", part):
+            date_prefix = part
+            break
+    if not date_prefix:
+        date_prefix = dt.date.today().strftime("%Y-%m-%d")
+
+    raw = str(outer_title or "").strip()
+    # Strip outer wrappers / leading & trailing punctuation
+    cleaned = re.sub(r'^[《「【『“"\'（(\s,，.。;；:：!！?？—\-]+', "", raw)
+    cleaned = re.sub(r'[》」】』”"\'）)\s,，.。;；:：!！?？—\-]+$', "", cleaned)
+    # Remove filesystem-illegal characters & title punctuation
+    cleaned = re.sub(r'[？?！!《》"\'\\/:*<>|\r\n]+', "", cleaned)
+    # Collapse spaces and underscores into single underscores
+    cleaned = re.sub(r"[\s_]+", "_", cleaned).strip("_")
+    return (date_prefix, cleaned or "luxury_parody_tvc")
+
+
+def detect_sandhi_candidates(text: str) -> list[str]:
+    """
+    Scan Chinese VO text for high-risk consecutive 3rd-tone (上声) sandhi phrases
+    that TTS voices frequently misread (e.g. 「懂老」->「劳式」, 「老省」, 「好手」).
+    Returns a deduplicated list of human-readable hint strings.
+    """
+    if not text:
+        return []
+    hits: list[str] = []
+    seen: set[str] = set()
+    for term, hint in SANDHI_CANDIDATE_DICT.items():
+        if term in text and term not in seen:
+            seen.add(term)
+            hits.append(hint)
+    return hits
+
+
+def extract_topic_exempt_terms(
+    spec: Dict[str, Any],
+    extra_terms: Optional[Sequence[str]] = None,
+) -> List[str]:
+    """
+    Extract subject identity terms from `topic`, `product_name`, `project_slug`, `humble_item`,
+    `titles`, and explicit `topic_exempt_terms` so subjects like 「康师傅」/「老干妈」
+    never self-trigger competitor brand blocking.
+    """
+    humble = spec.get("humble_item") or {}
+    titles = spec.get("titles") or {}
+    raw_items: List[Any] = [
+        spec.get("topic"),
+        spec.get("product_name"),
+        spec.get("project_slug"),
+        humble.get("name"),
+        humble.get("regional_nickname"),
+        titles.get("outer_title"),
+        titles.get("inner_title"),
+    ]
+    spec_exempt = spec.get("topic_exempt_terms")
+    if isinstance(spec_exempt, (list, tuple, set)):
+        raw_items.extend(spec_exempt)
+    elif isinstance(spec_exempt, str) and spec_exempt.strip():
+        raw_items.append(spec_exempt)
+    if extra_terms:
+        raw_items.extend(extra_terms)
+
+    out: List[str] = []
+    seen: Set[str] = set()
+    for item in raw_items:
+        s = str(item or "").strip()
+        if s and s not in seen:
+            seen.add(s)
+            out.append(s)
+    return out
+
+
 def _iter_positive_spec_fields(
     spec: Dict[str, Any],
     compiled_sections: Optional[List[Dict[str, Any]]] = None,
 ) -> List[Tuple[str, str, bool]]:
     """
     Yield `(field_name, text, is_prompt_field)` from positive creative fields only.
+    Includes `cover_hero_prompt_en`, `brand_vi.logo_prompt_en`, and all `secondary_anchors[*].prompt_en`.
     Explicitly EXCLUDES metadata/blacklist fields:
       - `terroir_research` (including `anti_cliche_blacklist` & `polyphone_pronunciations`)
       - `anti_cliche_blacklist`
       - `pronunciation_notes`
+    Supports explicit Track A comedic irony exemption (`allow_ironic_cliche` / `ironic_roast_exempt`)
+    on `director_vo` without weakening positive prompt lints.
     """
     fields: List[Tuple[str, str, bool]] = []
     brand_vi = spec.get("brand_vi") or {}
@@ -510,6 +653,10 @@ def _iter_positive_spec_fields(
     logo_prompt = str(brand_vi.get("logo_prompt_en") or "")
     if logo_prompt:
         fields.append(("brand_vi.logo_prompt_en", logo_prompt, True))
+
+    cover_hero_prompt = str(spec.get("cover_hero_prompt_en") or "")
+    if cover_hero_prompt:
+        fields.append(("cover_hero_prompt_en", cover_hero_prompt, True))
 
     anchors = spec.get("anchors") or {}
     for k in ("prop_anchor", "character_anchor"):
@@ -526,21 +673,37 @@ def _iter_positive_spec_fields(
                 if val:
                     fields.append((f"anchors.secondary[{idx}].{fk}", val, is_p))
 
+    exempt_roast_shots: Set[str] = {
+        str(x).strip()
+        for x in (spec.get("ironic_roast_exempt_shots") or [])
+        if str(x).strip()
+    }
+
+    def _append_shot_fields(item: Dict[str, Any]) -> None:
+        sid = str(item.get("shot_id") or "?")
+        ironic_exempt = bool(
+            item.get("allow_ironic_cliche")
+            or item.get("ironic_roast_exempt")
+            or sid in exempt_roast_shots
+        )
+        for fk, is_p in (
+            ("visual_description", False),
+            ("director_vo", False),
+            ("luxury_vo", False),
+            ("luxury_card", False),
+            ("image_prompt_en", True),
+            ("end_frame_prompt_en", True),
+        ):
+            if fk == "director_vo" and ironic_exempt:
+                continue
+            val = str(item.get(fk) or "")
+            if val:
+                fields.append((f"{sid}.{fk}", val, is_p))
+
     if compiled_sections is not None:
         for sec in compiled_sections:
             for ev in sec.get("events") or []:
-                sid = str(ev.get("shot_id") or "?")
-                for fk, is_p in (
-                    ("visual_description", False),
-                    ("director_vo", False),
-                    ("luxury_vo", False),
-                    ("luxury_card", False),
-                    ("image_prompt_en", True),
-                    ("end_frame_prompt_en", True),
-                ):
-                    val = str(ev.get(fk) or "")
-                    if val:
-                        fields.append((f"{sid}.{fk}", val, is_p))
+                _append_shot_fields(ev)
     else:
         raw_secs: List[Dict[str, Any]] = []
         if isinstance(spec.get("cold_open"), dict):
@@ -550,20 +713,8 @@ def _iter_positive_spec_fields(
                 raw_secs.append(act)
         for sec in raw_secs:
             for sh in sec.get("shots") or []:
-                if not isinstance(sh, dict):
-                    continue
-                sid = str(sh.get("shot_id") or "?")
-                for fk, is_p in (
-                    ("visual_description", False),
-                    ("director_vo", False),
-                    ("luxury_vo", False),
-                    ("luxury_card", False),
-                    ("image_prompt_en", True),
-                    ("end_frame_prompt_en", True),
-                ):
-                    val = str(sh.get(fk) or "")
-                    if val:
-                        fields.append((f"{sid}.{fk}", val, is_p))
+                if isinstance(sh, dict):
+                    _append_shot_fields(sh)
 
     return fields
 
@@ -577,7 +728,7 @@ def scan_positive_cliches(
       1. Returns [] if subject itself is caviar/French-specific.
       2. Excludes `terroir_research`, `anti_cliche_blacklist`, `pronunciation_notes`.
       3. Strips uppercase negative clauses (`NO ...`, `Strictly NO ...`, `NEVER ...`, `AVOID ...`) first.
-      4. Uses word-bounded `CAVIAR_CLICHE_PATTERNS` (e.g. `\\bcavern\\b` won't trip on `cavernous`).
+      4. Uses word-bounded `\\bcavern\\b` (won't trip on `cavernous`).
     Returns list of `(label, detail_string)` tuples (e.g. `("鱼子酱/caviar", "S02.image_prompt_en×1")`).
     """
     if detect_is_french_caviar_topic(spec):
@@ -602,20 +753,34 @@ def scan_positive_cliches(
 def scan_competitor_brands(
     spec: Dict[str, Any],
     compiled_sections: Optional[List[Dict[str, Any]]] = None,
+    topic_exempt_terms: Optional[Sequence[str]] = None,
 ) -> List[Tuple[str, str]]:
     """
     MC-12 Competitor Brand Lint (E-A2):
-    Scans AIGC prompt fields (`image_prompt_en`, `end_frame_prompt_en`, `logo_prompt_en`, anchor `prompt_en`)
-    for real commercial/luxury retail brand names (even inside negative clauses, because writing
-    'NO Rolex logo' can backfire in diffusion models!).
+    Scans AIGC prompt fields (`image_prompt_en`, `end_frame_prompt_en`, `logo_prompt_en`,
+    `cover_hero_prompt_en`, anchor `prompt_en`) for real commercial/luxury retail brand names
+    (even inside negative clauses, because writing 'NO Rolex logo' can backfire in diffusion models!).
+    Automatically exempts the episode's own subject brand extracted from `topic`/`titles`/`product_name`
+    or `topic_exempt_terms` (preventing self-blocking on subjects like 「康师傅」/「老干妈」).
     """
+    exempt_terms = extract_topic_exempt_terms(spec, extra_terms=topic_exempt_terms)
+    exempt_blob = "\n".join(exempt_terms)
+
+    active_patterns: List[Tuple[str, str]] = []
+    for label, pattern in COMPETITOR_BRAND_PATTERNS:
+        if exempt_blob and re.search(pattern, exempt_blob, flags=re.IGNORECASE):
+            continue
+        if any(t.lower() == label.lower() for t in exempt_terms):
+            continue
+        active_patterns.append((label, pattern))
+
     fields = _iter_positive_spec_fields(spec, compiled_sections=compiled_sections)
     hits: List[Tuple[str, str]] = []
     seen: set[Tuple[str, str]] = set()
     for field_name, raw_text, is_prompt in fields:
         if not is_prompt or field_name.endswith(".visual_lock_rules"):
             continue
-        for label, pattern in COMPETITOR_BRAND_PATTERNS:
+        for label, pattern in active_patterns:
             if re.search(pattern, raw_text, flags=re.IGNORECASE):
                 key = (label, field_name)
                 if key not in seen:
@@ -634,6 +799,7 @@ def format_luxury_card_text(raw_card: str, archetype: str = "") -> str:
     """
     Unified SSOT luxury slogan card formatter (shared by compiler, VO timeline & JianYing exporter).
     Splits ONLY on newline or ' / ' (spaces around slash), preserving '24/7', '1/100', etc.
+    All 8 archetypes uniformly join ' / ' segments with '\\n' for dynamic 1..N line rendering.
     """
     text = (raw_card or "").strip()
     if not text:
@@ -643,9 +809,7 @@ def format_luxury_card_text(raw_card: str, archetype: str = "") -> str:
         return "\n".join(lines)
     if re.search(r"\s+/\s+", text):
         lines = [strip_trailing_punct(part) for part in re.split(r"\s+/\s+", text) if part.strip()]
-        if archetype in {"chinese_imperial_liquor", "oriental_scholar_ceremony"}:
-            return "\n".join(lines)
-        return "    ".join(lines)
+        return "\n".join(lines)
     return strip_trailing_punct(text)
 
 
@@ -830,6 +994,8 @@ def update_dispatch_manifest(docs_dir: Path, section_key: str, dispatches: List[
     """
     Atomically merge `section_key` into `<docs_dir>/dispatch_manifest.json` under `fcntl.flock`.
     Prevents lost-update races when `plan-wave1` and `prepare-brief` run concurrently.
+    If existing JSON is corrupt or non-object, backs it up to `.corrupt.<timestamp>.json`
+    and raises an explicit ValueError (never silently resets to `{}`).
     """
     docs_dir.mkdir(parents=True, exist_ok=True)
     manifest_path = docs_dir / "dispatch_manifest.json"
@@ -839,12 +1005,26 @@ def update_dispatch_manifest(docs_dir: Path, section_key: str, dispatches: List[
         try:
             doc: Dict[str, Any] = {"schema_version": "2.1", "engine_version": VERSION}
             if manifest_path.is_file():
+                raw_text = manifest_path.read_text(encoding="utf-8")
                 try:
-                    loaded = json.loads(manifest_path.read_text(encoding="utf-8"))
-                    if isinstance(loaded, dict):
-                        doc.update(loaded)
-                except Exception:
-                    pass
+                    loaded = json.loads(raw_text)
+                except json.JSONDecodeError as exc:
+                    ts = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+                    backup_path = docs_dir / f"{manifest_path.stem}.corrupt.{ts}.json"
+                    shutil.copy2(manifest_path, backup_path)
+                    raise ValueError(
+                        f"Corrupt dispatch manifest JSON at {manifest_path} "
+                        f"(backed up to {backup_path}): {exc}"
+                    ) from exc
+                if not isinstance(loaded, dict):
+                    ts = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+                    backup_path = docs_dir / f"{manifest_path.stem}.corrupt.{ts}.json"
+                    shutil.copy2(manifest_path, backup_path)
+                    raise ValueError(
+                        f"Invalid dispatch manifest JSON root ({type(loaded).__name__}) at {manifest_path} "
+                        f"(backed up to {backup_path}): expected JSON object."
+                    )
+                doc.update(loaded)
             doc["schema_version"] = "2.1"
             doc["engine_version"] = VERSION
             doc[section_key] = dispatches
@@ -910,11 +1090,15 @@ __all__ = [
     "LEGACY_TRANSITION_MAP",
     "VALID_NAMING_ALGORITHMS",
     "POLYPHONE_DICT",
+    "SANDHI_CANDIDATE_DICT",
     "CAVIAR_CLICHE_PATTERNS",
     "COMPETITOR_BRAND_PATTERNS",
     "B_TRACK_PAUSE_DIRECTIVE_RE",
     "discover_registry_path",
     "extract_short_topic",
+    "canonical_output_stem",
+    "detect_sandhi_candidates",
+    "extract_topic_exempt_terms",
     "strip_negative_clauses",
     "detect_is_caviar_topic",
     "detect_is_french_caviar_topic",

@@ -2,10 +2,10 @@
   <img src="assets/logo.svg" alt="Luxury Parody TVC Studio Logo" width="108" />
   <h1>Luxury Parody TVC Studio</h1>
   <p>
-    <strong>王左导演风平民特产反差顶奢大片工业管线 v2.0 · 将 2–20 元国民日用品端到端拍成千万级顶奢商业大片</strong>
+    <strong>王左导演风平民特产反差顶奢大片工业管线 v2.1 · 将 2–20 元国民日用品端到端拍成千万级顶奢商业大片</strong>
   </p>
   <p>
-    <em>End-to-end Antigravity plugin &amp; zero-copy Python/Swift engine (v2.0) that turns everyday budget goods into broadcast-grade 1080p25 luxury parody TVCs.</em>
+    <em>End-to-end Antigravity plugin &amp; zero-copy Python/Swift engine (v2.1) that turns everyday budget goods into broadcast-grade 1080p25 luxury parody TVCs.</em>
   </p>
 
   <p>
@@ -13,7 +13,7 @@
   </p>
 
   <p>
-    <a href="https://github.com/CaiJichang212/luxury-parody-tvc/releases"><img src="https://img.shields.io/badge/Version-v2.0-blue?style=flat-square" alt="Version" /></a>
+    <a href="https://github.com/CaiJichang212/luxury-parody-tvc/releases"><img src="https://img.shields.io/badge/Version-v2.1-blue?style=flat-square" alt="Version" /></a>
     <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-green?style=flat-square" alt="License" /></a>
     <img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python" />
     <img src="https://img.shields.io/badge/Renderer-Swift_CoreGraphics_1080p25-F05138?style=flat-square&logo=swift&logoColor=white" alt="Swift CoreGraphics" />
@@ -37,15 +37,12 @@
 > **一句话定位**：输入一个 2–20 元平民单品 → 经由 5 路统一 SSOT 严审编译、两波次物理锁锚 + `GeminiAppPlugin v2.1` `brief_path` 零弹窗 3 槽并发、Apple M4 本地媒体引擎（`~31–38s` 沙箱 / `~15–22s` 硬件）→ 一键交付 **1080p25 成片 + 16:9 / 4:3 B 站双封面 + 剪映 7 轨草稿 + `finalize` 广播级终验报告**。
 
 <a id="features"></a>
-## ✨ v2.0 核心特性
+## ✨ v2.1 核心特性
 
-- **防 AI 退化瘦身（首屏税 `-89.4%`）**：`SKILL.md` 瘦身至 **`≤90 行 / <8 KB`**，补齐中英双语 `Use when` / `Do NOT use when` 路由边界，清零 22 条过拟合事故散文与个人路径，L3 美学词典按需加载，新增精简 `worker.md` 反加码契约。
-- **纯净 `GeminiAppPlugin v2.1` 零弹窗协同**：`tvc_visual_bundler.py` 与 `tvc_vo_timeline.py` 自动产出符合 v2.1 Schema 的 `dispatch_manifest.json`（`brief_path` + `≤24` 字短 `title` + `task_type="code"` + `timeout_min`），主控直走 MCP `dispatch(brief_path)` + `wait_done` 零错峰 3 槽并发（**0 次 `BypassSandbox` 弹窗**），并精准分流 `exit 20 / 16 / 21 / 23`（`exit 16` 自动产出 `followup_missing_*.md`）。
-- **5 路 SSOT 收敛与零静默降级**：4 份 Python 模块与 Swift 渲染引擎统一消费 `engine/__init__.py` 与 `timeline_25fps.json` 透传色板；修复 MC-02 套话三重假阳性；缺分镜图、缺 `_end.jpg`、缺 VO WAV、空 SRT 或 `prop_shots_total==0` 100% 非零报错退出。
-- **Apple M4 媒体与渲染引擎 `3.4×` 提速**：
-  - `tvc_vo_timeline.py`：默认 20 句双批并发、`-55dB + apad=0.12` 防切尾字、单次总 `atempo ≤ 1.08x`、纯 Stdlib `wave.open()` 8 线程增量缓存（`≤2.0s`）；
-  - `tvc_audio_master.py`：`1× ebur128 + NumPy float32 线性增益/alimiter + Apple aac_at + ebur128` 终验（`32.3s → ~5.5s`）；
-  - `tvc_render_engine.swift`：50ms 探测非沙箱 `h264_videotoolbox`，标准沙箱默认 **`6w libx264 -preset veryfast -crf 17 -threads 2`** + 4 帧预烘焙循环颗粒/暗角与字幕 `CGImage` 缓存（`58–74s → ≤30s`）。
+- **五层防 AI 退化治理（`SKILL.md` 81 行 / `<7.8 KB`）**：新增仓库级 [AGENTS.md](./AGENTS.md)（`MC-01..MC-15` 规则–强制手段对照表）与 GitHub Actions CI；彻底清除 L3 参考文档 11+ 个真顶奢品牌与 `razor-thin` 自我投毒词；启用 `wait_done(..., max_result_chars=300)` / `wait_any` 与 `spec-patch` 局部修改，阻断 >300K 上下文膨胀与“言行分裂”门禁放行。
+- **三级严格编译器与零落盘防呆**：`build_tvc_package.py --strict` 拆分为 `ERROR`/`WARN`/`INFO` 三级且失败 `exit 3` 前零磁盘写入；新增 `--validate-only` 与 `--print-schema`；纳管 `cover_hero_prompt_en`、`director` 禁填 `luxury_card`、`S01≤18` 字声画核心词一致性、修正 `POLYPHONE_DICT`（「熨帖 `yù tiē`」「省服 `shěng`」等）与连续三声变调提醒。
+- **锚点血缘 DAG、三联系表门禁与纯 Stdlib PCM 质检**：Wave 1/2 引入 `parent_anchor_id`、`prior_frame_ref`、`docs/anchor_hashes.json` 脏检（`STALE_CHILD` 阻断）、`impact-list` / `repair-brief`、`contact-sheet --mode anchors`（G0）与 `qa-extract-frames`（`finalize` 自动抽 8 张 `.mp4` 实帧拼 `qa_render_G4_sheet.jpg`）；`resync-one-cue` 写入 `redub_kit/new_vo/` 消除静默回滚；`audit-wavs` 常驻纯标准库 PCM 静音/削波/CJK 语速质检（预留可选 `--asr` CPU `-ng` 开关）。
+- **Swift 视觉根治、音频真断言与剪映零崩溃**：封面自动正则推导「穿不起/买不起/喝不起」等动词并守护 `22%×28%` 安全区；落版去真品牌泄露 + 全字卡宽度自适应；Track B 中心 ROI 亮度自适应暗角（`0.20..0.62`）+ 动态 `1..N` 行居中堆叠；全 9 处 `fatalError()` 改单行 `exit(2)`；`_tmp_clip_frames` `.source_sig` 脏缓存刷新 + 强哈希守卫 `mux-only`；门控语音 RMS + LUFS/TP 硬断言；剪映跳过 `0` 帧 `seamless_match_cut` 转场。
 
 ---
 
@@ -141,15 +138,17 @@ python3 "$SKILL_DIR/engine/tvc_ops.py" finalize --project-dir "<PROJ>" --spec "<
 
 ```text
 luxury-parody-tvc/
-├── plugin.json                              # 插件元数据（v2.0.0）
+├── plugin.json                              # 插件元数据（v2.1.0）
+├── AGENTS.md                                # 仓库级 MC-01..MC-15 规则–强制手段对照表
+├── .github/workflows/ci.yml                 # Ubuntu + macOS 自动化回归与防退化卫生 CI
 ├── README.md / README_EN.md                 # 中英双语文档
-├── tests/test_v2_regression.py              # v2.0 自动化回归单测 + /no-prose 预算红线
-├── eval/blind_ablation_protocol.md          # 三臂盲测消融协议
+├── tests/test_v2_regression.py              # v2.1 全量 33 项回归单测 + 历史实拍零回归门禁
+├── eval/blind_ablation_protocol.md          # Layer 5 工业级三臂盲测消融与 LOO 协议
 └── skills/luxury-parody-tvc/
-    ├── SKILL.md                             # <=90 行 / <8 KB 防退化核心契约
-    ├── worker.md                            # Mode C 纯沙箱子代理反加码契约
-    ├── references/                          # L3 按需美学与修辞词典
-    ├── scripts/build_tvc_package.py         # 严格编译器（SSOT + MC-12 Lint）
+    ├── SKILL.md                             # <=85 行 / <7.8 KB 防退化核心契约
+    ├── worker.md                            # Pure Mode C 零读源码短命子代理契约
+    ├── references/                          # L3 去毒化按需美学与修辞词典 + Compact Schema
+    ├── scripts/build_tvc_package.py         # 三级严格编译器（SSOT + --validate-only / --print-schema）
     └── engine/                              # 共享纯 Stdlib + Swift CoreGraphics 运行时
 ```
 
@@ -162,6 +161,7 @@ luxury-parody-tvc/
 
 | 版本 | 核心里程碑 |
 | :--- | :--- |
+| **`v2.1`** | 五层防退化治理（`AGENTS.md` + CI + L3 去毒 + `SKILL≤85L`）、三级严格编译器与零落盘失败拦截、锚点血缘 DAG（`parent_anchor_id`/`anchor_hashes.json`/`STALE_CHILD`/`impact-list`/`repair-brief`）、G0/G3/G4 三联系表与 `qa-extract-frames`、`spec-patch`、`resync-one-cue` 写入 `new_vo` + 纯 Stdlib PCM/语速质检、Swift 动态封面动词与 Track B 自适应暗角 `1..N` 行渲染、LUFS 硬断言、剪映 0 帧修复及 33 项历史真错红绿回归 |
 | **`v2.0`** | 5 路 SSOT 收敛、防退化瘦身（`-89.4%` 首屏税）、Mode A/B/C + `worker.md`、纯净 `GeminiAppPlugin v2.1` `brief_path` 零弹窗 3 槽并发、`4h TTL` 原子预占锁、零静默降级、M4 沙箱媒体引擎 `3.4×` 提速与完整回归测试门禁 |
 | **`v1.0`** | 8 大顶奢美学母版、7 套无齿孔光学转场、25fps 严审编译器、两波次 G0 锁锚编包、DSP `-14 LUFS` 母带、Swift CoreGraphics 渲染与剪映 7 轨草稿导出 |
 

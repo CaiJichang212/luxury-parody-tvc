@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Luxury Parody TVC Studio v2.0 — Pure-Stdlib 25fps Production Asset Compiler
+Luxury Parody TVC Studio v2.1 — Pure-Stdlib 25fps Production Asset Compiler
 Compiles a validated `spec.json` into 5 industrial deliverables:
   1. 01_director_storyboard.md
   2. 02_aigc_prompts_pack.md
   3. 03_director_narration.srt
   4. 04_luxury_slogan_cards.srt
-  5. timeline_25fps.json (v2.0 unified SSOT schema)
+  5. timeline_25fps.json (unified SSOT schema)
 
 Zero third-party pip dependencies (Python 3 standard library only).
 """
@@ -38,11 +38,13 @@ from engine import (  # noqa: E402
     FPS,
     HEIGHT,
     TRANSITION_PALETTES as TRANSITION_PRESETS,
+    VALID_ARCHETYPES,
     VALID_NAMING_ALGORITHMS,
     VERSION,
     WIDTH,
     detect_is_caviar_topic as is_caviar_related_spec,
     detect_is_french_caviar_topic as is_french_caviar_spec,
+    detect_sandhi_candidates,
     discover_registry_path,
     format_luxury_card_text,
     match_polyphones,
@@ -62,9 +64,13 @@ PAD_B_SEC = 0.40
 PAD_HYBRID_SEC = 0.48
 PAD_ENDCARD_SEC = 1.10
 
-# MC-12 A/B track hard CJK budgets
+# MC-12 A/B track hard CJK budgets & S01 cold-open thresholds
 MAX_TRACK_A_CJK = 415
 MAX_TRACK_B_CJK = 70
+S01_MIN_SEC = 2.80
+S01_MAX_SEC = 4.20
+S01_MAX_CJK = 18
+TRACK_B_SINGLE_LINE_WARN_MAX = 12
 
 RE_CJK = re.compile(r"[\u4e00-\u9fff]")
 RE_EN_WORD = re.compile(r"[A-Za-z0-9]+(?:'[A-Za-z]+)?")
@@ -77,6 +83,226 @@ RE_CHAR_ANTI_PLASTIC = re.compile(
     r"skin\s*pores?|realistic\s*skin|natural\s*skin|film\s*grain|kodak|portra|vision3|no\s*plastic|zero\s*cgi|去塑料|真实皮肤|毛孔|胶片",
     re.IGNORECASE,
 )
+RE_WINTER_OR_GLOVE_CHAR = re.compile(
+    r"gloves?|mittens?|winter\s+coat|padded\s+(?:cotton\s+)?coat|down\s+jacket|fur\s+cuff|long\s+winter\s+sleeves|手套|冬装|棉袄|大花袄|羽绒服|护腕|袖口遮腕",
+    re.IGNORECASE,
+)
+RE_THIN_PAPER_BLADE_TOPIC = re.compile(
+    r"宣纸|纸张|草纸|餐巾纸|卷纸|刀片|剃须刀|金箔|银箔|锡箔|海苔|紫菜|豆腐皮|千张|春卷皮|饺子皮|\b(?:paper|blade|razor|foil|wafer|parchment|nori)\b",
+    re.IGNORECASE,
+)
+RE_ANTI_PHYSICS_FLAT_NEG = re.compile(
+    r"\b(?:never|no|not|avoid|without)\s+(?:a\s+|an\s+)?(?:razor|paper)[-\s]?thin\b",
+    re.IGNORECASE,
+)
+RE_PAPER_THIN_CURED_SLICE = re.compile(
+    r"\d+(?:\.\d+)?\s*mm\s+paper[-\s]?thin\s+[^.,;]*\bslices?\b",
+    re.IGNORECASE,
+)
+RE_RAZOR_THIN = re.compile(r"\brazor[-\s]?thin\b", re.IGNORECASE)
+RE_PAPER_THIN = re.compile(r"\bpaper[-\s]?thin\b", re.IGNORECASE)
+RE_ZH_CORE_STRIP = re.compile(r"[\s，,。\.！？!?;；：:、'\"“”‘’《》【】\[\]()（）—\-·…~～]+")
+
+
+def _normalize_zh_core(text: str) -> str:
+    return RE_ZH_CORE_STRIP.sub("", (text or "").strip())
+
+
+def _is_ultra_thin_paper_or_blade_topic(spec: Dict[str, Any]) -> bool:
+    humble = spec.get("humble_item") or {}
+    titles = spec.get("titles") or {}
+    blob = " ".join(
+        str(x or "")
+        for x in (
+            spec.get("topic"),
+            spec.get("product_name"),
+            spec.get("project_slug"),
+            humble.get("name"),
+            humble.get("regional_nickname"),
+            titles.get("outer_title"),
+            titles.get("inner_title"),
+        )
+    )
+    return bool(RE_THIN_PAPER_BLADE_TOPIC.search(blob))
+
+
+def _scan_anti_physics_flattening_anchors(spec: Dict[str, Any]) -> List[str]:
+    """
+    Scan primary & secondary anchor `prompt_en` fields for anti-physics flattening words
+    (`razor-thin` / `paper-thin`) that collapse food crusts or thick garments in diffusion models.
+    Exempts explicit negative clauses (`NEVER paper-thin`, `never paper-thin`), ultra-thin
+    paper/blade subjects, and explicitly dimensioned translucent cured-meat slices (`2mm paper-thin ... slices`).
+    """
+    if _is_ultra_thin_paper_or_blade_topic(spec):
+        return []
+
+    anchors = spec.get("anchors") or {}
+    anchor_prompts: List[Tuple[str, str]] = []
+    for key in ("prop_anchor", "character_anchor"):
+        anc = anchors.get(key)
+        if isinstance(anc, dict) and str(anc.get("prompt_en") or "").strip():
+            aid = str(anc.get("id") or key).strip()
+            anchor_prompts.append((aid, str(anc["prompt_en"])))
+    for idx, sa in enumerate(anchors.get("secondary_anchors") or []):
+        if isinstance(sa, dict) and str(sa.get("prompt_en") or "").strip():
+            aid = str(sa.get("id") or f"secondary[{idx}]").strip()
+            anchor_prompts.append((aid, str(sa["prompt_en"])))
+
+    hits: List[str] = []
+    for aid, raw_prompt in anchor_prompts:
+        cleaned = _strip_negative_clauses(raw_prompt)
+        cleaned = RE_ANTI_PHYSICS_FLAT_NEG.sub("", cleaned)
+        for m in RE_RAZOR_THIN.finditer(cleaned):
+            hits.append(f"{aid}:{m.group(0)}")
+        cleaned_no_cured_slice = RE_PAPER_THIN_CURED_SLICE.sub("", cleaned)
+        for m in RE_PAPER_THIN.finditer(cleaned_no_cured_slice):
+            hits.append(f"{aid}:{m.group(0)}")
+    return hits
+
+
+def build_schema_summary() -> Dict[str, Any]:
+    """Return compact authoritative JSON skeleton and compiler thresholds for `--print-schema`."""
+    return {
+        "compiler_version": VERSION,
+        "timeline_schema_version": "2.0",
+        "thresholds": {
+            "fps": FPS,
+            "resolution": f"{WIDTH}x{HEIGHT}",
+            "duration_bounds_sec": {"min": DEFAULT_MIN_DURATION_SEC, "max": DEFAULT_MAX_DURATION_SEC},
+            "s01_duration_sec": {"min": S01_MIN_SEC, "max": S01_MAX_SEC},
+            "s01_max_cjk": S01_MAX_CJK,
+            "shot_count": {"min": 32, "max": 45},
+            "asl_sec": {"min": 2.20, "max": 6.00},
+            "regular_shot_sec": {"min": 1.50, "max": 6.00},
+            "act_duration_sec": {"min": 15.0, "max": 55.0},
+            "luxury_ratio_pct": {"min": 10.0, "max": 35.0},
+            "max_track_a_cjk": MAX_TRACK_A_CJK,
+            "max_track_b_cjk": MAX_TRACK_B_CJK,
+            "est_rate_a_cjk_per_sec": EST_RATE_A_CJK,
+            "est_rate_b_cjk_per_sec": EST_RATE_B_CJK,
+            "bilibili_title_chars": {"min": 35, "max": 55},
+            "track_b_single_line_warn_max_chars": TRACK_B_SINGLE_LINE_WARN_MAX,
+            "valid_archetypes": list(VALID_ARCHETYPES),
+            "valid_transition_presets": list(TRANSITION_PRESETS.keys()),
+            "valid_naming_algorithms": sorted(VALID_NAMING_ALGORITHMS),
+        },
+        "gate_tiers": {
+            "ERROR": "Hard gate (exit 3, zero disk writes under --strict): structural schema, S01<=18字 & core-word match, mode=director forbids luxury_card, end_frame_prompt_en requires explicit end_anchor_refs list, anti-physics razor-thin/paper-thin in anchors, duration/TTS RC-2, shot/act/ASL/B-ratio, RC-4 cliches & registry, RC-5 geometry lock, MC-12 competitor brands/CJK caps/B-pause, 0ms SRT overlap.",
+            "WARN": "Soft gate (exit 0, structured output): rhetoric_formulas<2, S01 omits leading '如何', winter/gloved char missing bare wrists, empty terroir_research.real_facts, single-line Track B luxury_card >12 chars, consecutive tone-3 sandhi candidates.",
+            "INFO": "Informational only (exit 0): auto-detected polyphone dictionary hits & compatibility notes.",
+        },
+        "skeleton": {
+            "project_slug": "snake_case_slug",
+            "duration_bounds_sec": {"min": DEFAULT_MIN_DURATION_SEC, "max": DEFAULT_MAX_DURATION_SEC},
+            "humble_item": {
+                "name": "物品真名",
+                "price_cny": "9.9元",
+                "regional_nickname": "地域俗称",
+                "physical_traits": ["物理特征1"],
+                "cheap_pain_points": ["平价痛点1"],
+            },
+            "titles": {
+                "outer_title": "如何把X拍得吃不起/穿不起/买不起的样子？",
+                "inner_title": "如何把地域俗称  拍得吃不起/穿不起/买不起的样子",
+                "bilibili_title": "(optional 35-55 chars)",
+            },
+            "cover_config": {
+                "headline_1": "把X",
+                "headline_2_prefix": "拍成",
+                "headline_2_highlight": "穿不起",
+                "seal_text": "地域俗称",
+            },
+            "cover_hero_prompt_en": "16:9 hero cover prompt with left 45% & bottom-right 22%x28% clean dark safe zones...",
+            "archetype": "one of valid_archetypes",
+            "transition_style": {"preset": "one of valid_transition_presets"},
+            "brand_vi": {
+                "naming_algorithm": "one of valid_naming_algorithms",
+                "brand_name_cn": "伪奢牌中文名",
+                "brand_name_en": "PSEUDO LUXURY · ORIGIN",
+                "closing_slogan": "第一句 / 第二句",
+                "endcard_has_baked_slogan": False,
+                "logo_design": "落版视觉设计说明",
+                "logo_prompt_en": "Left 2/3 negative space endcard prompt...",
+            },
+            "terroir_research": {
+                "real_facts": ["核验过的真实风土/工艺事实1"],
+                "polyphone_pronunciations": [{"term": "词条", "pinyin": "pīn yīn", "note": "说明"}],
+            },
+            "anchors": {
+                "prop_anchor": {
+                    "id": "ANCHOR_PROP_01",
+                    "name": "主道具名称",
+                    "mandatory_geometry_tokens": ["token1", "token2"],
+                    "visual_lock_rules": "几何/材质锁定规则",
+                    "prompt_en": "White-background turnaround prompt...",
+                },
+                "character_anchor": {
+                    "id": "ANCHOR_CHAR_01",
+                    "name": "主角色名称",
+                    "visual_lock_rules": "bare wrists, NO watch, NO jewelry, realistic skin pores...",
+                    "prompt_en": "Neutral-gray character turnaround prompt...",
+                },
+                "secondary_anchors": [
+                    {
+                        "id": "ANCHOR_SUB_01",
+                        "name": "副锚名称",
+                        "parent_anchor_id": "ANCHOR_PROP_01",
+                        "visual_lock_rules": "与主锚一致的厚度/肌理锁",
+                        "prompt_en": "Secondary anchor prompt...",
+                    }
+                ],
+            },
+            "cold_open": {
+                "act_title": "序幕：黄金冷开场",
+                "bgm_cue": "零BGM纯干声",
+                "shots": [
+                    {
+                        "shot_id": "S01",
+                        "duration_sec": 3.8,
+                        "mode": "director",
+                        "shot_scale": "全景 (WS)",
+                        "camera_motion": "固定微呼吸",
+                        "visual_description": "画面描述",
+                        "anchor_refs": ["ANCHOR_PROP_01"],
+                        "director_vo": "与 titles.inner_title 声画核心词一致 (<=18字)",
+                        "luxury_vo": "",
+                        "luxury_card": "",
+                        "image_prompt_en": "16:9 cinema frame prompt...",
+                        "i2v_motion_prompt_en": "Single controlled camera motion...",
+                    }
+                ],
+            },
+            "acts": [
+                {
+                    "act_id": "ACT_1",
+                    "act_title": "第一幕",
+                    "bgm_cue": "配乐指令",
+                    "is_montage_act": False,
+                    "rhetoric_formulas": ["修辞公式1", "修辞公式2"],
+                    "shots": [
+                        {
+                            "shot_id": "S02",
+                            "duration_sec": 4.0,
+                            "mode": "director | luxury | hybrid | silent",
+                            "shot_scale": "近景 (CU)",
+                            "camera_motion": "缓慢推镜",
+                            "visual_description": "画面描述",
+                            "anchor_refs": ["ANCHOR_PROP_01"],
+                            "prior_frame_ref": "(optional previous shot_id)",
+                            "end_anchor_refs": "(required list when end_frame_prompt_en is set, e.g. [] or ['ANCHOR_PROP_01'])",
+                            "allow_prop_metamorphosis": False,
+                            "director_vo": "",
+                            "luxury_vo": "",
+                            "luxury_card": "仅 luxury/hybrid 可填，双行用 ' / ' 或 '\\n'",
+                            "image_prompt_en": "First-frame prompt...",
+                            "end_frame_prompt_en": "(optional match-cut end frame prompt)",
+                            "i2v_motion_prompt_en": "Motion prompt...",
+                        }
+                    ],
+                }
+            ],
+        },
+    }
 
 
 class SpecValidationError(Exception):
@@ -269,7 +495,7 @@ def resolve_transition_style(
         else:
             valid = ", ".join(TRANSITION_PRESETS.keys())
             raise SpecValidationError(
-                f"无效的转场预设 `{raw_preset}`（v2.0 已废弃旧版胶片齿孔转场），必须为 7 套无齿孔预设之一: {valid}。"
+                f"无效的转场预设 `{raw_preset}`（已废弃旧版胶片齿孔转场），必须为 7 套无齿孔预设之一: {valid}。"
             )
 
     base = dict(TRANSITION_PRESETS[preset_key])
@@ -321,7 +547,7 @@ def validate_and_normalize_spec(
         if not str(titles.get("inner_title", "")).strip():
             errors.append("`titles.inner_title`（片内0秒偷换标题）不能为空。")
 
-    # 2. Archetype (8 valid v2.0 archetypes)
+    # 2. Archetype (8 valid studio archetypes)
     archetype = str(spec.get("archetype", "")).strip()
     if archetype not in ARCHETYPE_PRESETS:
         valid_keys = ", ".join(sorted(ARCHETYPE_PRESETS.keys()))
@@ -513,7 +739,7 @@ def scan_cliches_and_registry(
     registry_path: Optional[Path] = None,
 ) -> Tuple[List[str], List[str]]:
     """
-    RC-4 Anti-Cliche & Series Registry Gate (v2.0 SSOT):
+    RC-4 Anti-Cliche & Series Registry Gate (SSOT):
       1. Calls unified `engine.scan_positive_cliches(spec, compiled_sections)` (excludes metadata,
          strips uppercase negative clauses only, uses word-bounded `\\bcavern\\b`).
       2. Checks latest 3 ISO-8601 entries (including active `in_flight` locks) in registry for
@@ -582,9 +808,9 @@ def compile_timeline(
     registry_path: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """
-    Computes exact 25fps frame-accurate timeline, inserting sprocket-free v2 transitions
-    (or 0 frames for `seamless_match_cut`), running RC-2/RC-4/RC-5/RC-11 gates,
-    and building the unified `timeline_25fps.json` v2.0 payload.
+    Computes exact 25fps frame-accurate timeline, inserting sprocket-free transitions
+    (or 0 frames for `seamless_match_cut`), running 3-tier ERROR/WARN/INFO gates,
+    and building the unified `timeline_25fps.json` payload.
     """
     archetype = spec["archetype"]
     preset = ARCHETYPE_PRESETS[archetype]
@@ -652,6 +878,10 @@ def compile_timeline(
     out_of_bound_acts: List[str] = []
     low_rhetoric_acts: List[str] = []
     bad_anchor_refs: List[str] = []
+    director_with_card_shots: List[str] = []
+    missing_end_anchor_refs: List[str] = []
+    long_single_line_cards: List[str] = []
+    shot_tts_records: List[Dict[str, Any]] = []
 
     defined_anchor_ids = collect_defined_anchor_ids(spec.get("anchors") or {})
     prop_anchor = (spec.get("anchors") or {}).get("prop_anchor") or {}
@@ -673,6 +903,7 @@ def compile_timeline(
     all_vo_texts: List[str] = []
     s01_cjk_chars = 0
     s01_est_sec = 0.0
+    s01_vo_text = ""
 
     for sec_idx, sec in enumerate(sections_input):
         sec_start_frame = cursor_frame
@@ -711,6 +942,9 @@ def compile_timeline(
             l_card_raw = str(shot.get("luxury_card", "")).strip()
 
             explicit_mode = str(shot.get("mode", "")).strip().lower()
+            if explicit_mode == "director" and l_card_raw:
+                director_with_card_shots.append(sid)
+
             has_d = bool(d_vo)
             has_l = bool(l_vo or l_card_raw)
 
@@ -750,9 +984,20 @@ def compile_timeline(
             else:
                 shot_tts_proj = exact_sec
             tts_projected_sec += shot_tts_proj
+            shot_tts_records.append(
+                {
+                    "shot_id": sid,
+                    "mode": mode,
+                    "tts_sec": round(shot_tts_proj, 2),
+                    "nominal_sec": exact_sec,
+                    "cjk_a": cjk_a_shot,
+                    "cjk_b": cjk_b_shot,
+                }
+            )
 
             if global_shot_index == 1:
-                s01_cjk_chars = count_cjk_chars(d_vo or l_vo)
+                s01_vo_text = d_vo or l_vo
+                s01_cjk_chars = count_cjk_chars(s01_vo_text)
                 s01_est_sec = round((est_a if d_vo else est_b) + PAD_A_SEC, 3)
 
             shot_dir_cues_raw: List[Tuple[int, int, str]] = []
@@ -818,8 +1063,9 @@ def compile_timeline(
 
             # Explicit anchor_refs & end_anchor_refs handling (NEVER `or anchor_refs`!)
             anchor_refs: List[str] = list(shot.get("anchor_refs") or [])
-            if shot.get("end_anchor_refs") is not None:
-                end_anchor_refs: Optional[List[str]] = list(shot["end_anchor_refs"])
+            raw_end_anchor_refs = shot.get("end_anchor_refs")
+            if isinstance(raw_end_anchor_refs, list):
+                end_anchor_refs: Optional[List[str]] = list(raw_end_anchor_refs)
             else:
                 end_anchor_refs = None
 
@@ -849,8 +1095,16 @@ def compile_timeline(
 
             mc_note = str(shot.get("match_cut_note", "")).strip()
             end_prompt = str(shot.get("end_frame_prompt_en", "")).strip()
+            if end_prompt and not isinstance(raw_end_anchor_refs, list):
+                missing_end_anchor_refs.append(sid)
             if mc_note or end_prompt or shot.get("is_match_cut") is True:
                 match_cut_shots.append(sid)
+
+            formatted_luxury_card = format_luxury_card_text(l_card_raw, archetype)
+            if formatted_luxury_card and "\n" not in formatted_luxury_card:
+                compact_card_len = len(re.sub(r"\s+", "", formatted_luxury_card))
+                if compact_card_len > TRACK_B_SINGLE_LINE_WARN_MAX:
+                    long_single_line_cards.append(f"{sid}({compact_card_len}字)")
 
             # Static end_image_rel binding (NEVER nulled out by disk `.exists()`)
             explicit_end_img = shot.get("end_image_rel")
@@ -919,9 +1173,11 @@ def compile_timeline(
                 "anchor_refs": anchor_refs,
                 "end_anchor_refs": end_anchor_refs,
                 "allow_prop_metamorphosis": bool(shot.get("allow_prop_metamorphosis", False)),
+                "allow_ironic_cliche": bool(shot.get("allow_ironic_cliche", False)),
+                "ironic_roast_exempt": bool(shot.get("ironic_roast_exempt", False)),
                 "director_vo": d_vo,
                 "luxury_vo": l_vo,
-                "luxury_card": format_luxury_card_text(l_card_raw, archetype),
+                "luxury_card": formatted_luxury_card,
                 "b_lang": b_lang,
                 "is_foreign_b": foreign_b,
                 "wav_a_rel": f"assets/vo_raw/{sid}_A.wav" if d_vo else None,
@@ -940,7 +1196,7 @@ def compile_timeline(
             }
             compiled_events.append(ev_compiled)
 
-            # Push v2 timeline_25fps.json shot event
+            # Push timeline_25fps.json shot event
             flat_timeline_events.append(
                 {
                     "event_type": "shot",
@@ -1083,9 +1339,19 @@ def compile_timeline(
     char_blob = f"{char_anc.get('visual_lock_rules', '')}\n{char_anc.get('prompt_en', '')}"
     char_has_no_jewelry = bool(RE_CHAR_NO_JEWELRY.search(char_blob))
     char_has_anti_plastic = bool(RE_CHAR_ANTI_PLASTIC.search(char_blob))
+    char_is_winter_or_gloved = bool(RE_WINTER_OR_GLOVE_CHAR.search(char_blob))
+
+    # Anti-physics flattening check on primary/secondary anchor prompts
+    flat_anchor_hits = _scan_anti_physics_flattening_anchors(spec)
+
+    # Terroir real_facts & consecutive tone-3 sandhi reminders (Soft WARN)
+    terroir = spec.get("terroir_research") if isinstance(spec.get("terroir_research"), dict) else {}
+    real_facts = [str(f).strip() for f in (terroir.get("real_facts") or []) if str(f).strip()]
+    sandhi_hits = detect_sandhi_candidates("\n".join(all_vo_texts))
 
     warnings: List[str] = list(compat_notes)
     checks: List[Dict[str, str]] = []
+    info_notices: List[str] = list(compat_notes)
 
     def record_check(
         metric: str,
@@ -1096,17 +1362,23 @@ def compile_timeline(
         fail_severity: str = "FAIL",
     ) -> None:
         status = "PASS" if ok else fail_severity
+        sev_map = {"PASS": "PASS", "FAIL": "ERROR", "WARN": "WARN", "INFO": "INFO"}
+        severity = sev_map.get(status, "ERROR")
         checks.append(
             {
                 "metric": metric,
                 "actual": actual,
                 "target": target,
                 "status": status,
-                "advice": "✅ 符合 v2.0 工业红线" if ok else advice,
+                "severity": severity,
+                "advice": f"✅ 符合 v{VERSION} 工业红线" if ok else advice,
             }
         )
         if not ok:
-            warnings.append(f"[{status}:{metric}] 实测 {actual} 偏离目标 {target} —— {advice}")
+            if status == "INFO":
+                info_notices.append(f"[INFO:{metric}] {actual} —— {advice}")
+            else:
+                warnings.append(f"[{severity}:{metric}] 实测 {actual} 偏离目标 {target} —— {advice}")
 
     titles = spec["titles"]
     outer_t = str(titles.get("outer_title", "")).strip()
@@ -1119,13 +1391,76 @@ def compile_timeline(
         "片内 00:00 标题必须与外部点击标题形成俗名/地域别称偷换反差。",
     )
 
-    s01_ok = (2.80 <= cold_open_sec <= 4.20) and (s01_cjk_chars <= 15) and (s01_est_sec <= 4.20)
+    s01_ok = (
+        (S01_MIN_SEC <= cold_open_sec <= S01_MAX_SEC)
+        and (s01_cjk_chars <= S01_MAX_CJK)
+        and (s01_cjk_chars > 0 or s01_est_sec <= S01_MAX_SEC)
+    )
     record_check(
         "黄金冷开场时长与字数 (S01)",
         f"{cold_open_sec:.2f}s / {s01_cjk_chars}字 (TTS预估 {s01_est_sec:.2f}s)",
-        "2.80–4.20s 且 <=15字 (TTS<=4.20s)",
+        f"{S01_MIN_SEC:.2f}–{S01_MAX_SEC:.2f}s 且 <={S01_MAX_CJK}字",
         s01_ok,
-        "S01 必须严控 <=15 个汉字且预估与名义时长均 <=4.20s，零BGM一镜破题。",
+        f"S01 必须严控 <={S01_MAX_CJK} 个汉字且时长在 [{S01_MIN_SEC:.2f}s, {S01_MAX_SEC:.2f}s] 内，零BGM一镜破题。",
+    )
+
+    # S01 director_vo vs titles.inner_title core-word consistency
+    norm_inner = _normalize_zh_core(inner_t)
+    norm_s01 = _normalize_zh_core(s01_vo_text)
+    if norm_inner and norm_s01 == norm_inner:
+        record_check(
+            "S01 声画核心词一致性",
+            "100% 一致",
+            "S01.director_vo 与 titles.inner_title 归一化一致",
+            True,
+            "",
+        )
+    elif norm_inner.startswith("如何") and norm_s01 == norm_inner[2:]:
+        record_check(
+            "S01 声画核心词一致性",
+            f"仅省略句首「如何」({norm_s01})",
+            "建议与 titles.inner_title 完全一致",
+            False,
+            f"S01 旁白仅省略句首「如何」（兼容历史规格降级 WARN）；建议补回「如何」保持声画完全一致（inner={inner_t!r}）。",
+            fail_severity="WARN",
+        )
+    else:
+        missing_chars = "".join(ch for ch in norm_inner if ch not in norm_s01)
+        diff_hint = f"（疑似漏字: 「{missing_chars}」）" if missing_chars else ""
+        record_check(
+            "S01 声画核心词一致性",
+            f"不一致: VO='{norm_s01}' vs inner='{norm_inner}'{diff_hint}",
+            "归一化去标点后核心字一致（仅允许省略句首「如何」降级WARN）",
+            False,
+            f"S01 旁白与片内标题 `titles.inner_title` 声画核心词不一致{diff_hint}，请补齐漏字以防开场声画错位！",
+            fail_severity="FAIL",
+        )
+
+    # Hard ERROR: mode == "director" forbids non-empty luxury_card
+    record_check(
+        "A轨导演镜禁填高奢字卡",
+        "0 违规" if not director_with_card_shots else f"违规镜号: {', '.join(director_with_card_shots)}",
+        "mode == 'director' 时 luxury_card 必须为空",
+        len(director_with_card_shots) == 0,
+        "检测到 mode='director' 镜头填写了非空 luxury_card（会导致隐式升格混轨）；请清空 luxury_card 或明确改为 mode='hybrid'/'luxury'。",
+    )
+
+    # Hard ERROR: end_frame_prompt_en requires explicit end_anchor_refs list
+    record_check(
+        "尾帧锚点引用显式声明",
+        "全部显式声明" if not missing_end_anchor_refs else f"缺 end_anchor_refs: {', '.join(missing_end_anchor_refs)}",
+        "存在 end_frame_prompt_en 时必须显式提供 end_anchor_refs 列表",
+        len(missing_end_anchor_refs) == 0,
+        "存在 `end_frame_prompt_en` 的镜头必须显式声明 `end_anchor_refs`（如 `['ANCHOR_PROP_01']` 或空列表 `[]`）。",
+    )
+
+    # Hard ERROR: anti-physics flattening words in anchor prompts
+    record_check(
+        "锚点反物理压扁词禁令",
+        "0 命中" if not flat_anchor_hits else f"命中: {', '.join(flat_anchor_hits)}",
+        "主副锚点 prompt_en 禁用 razor-thin / paper-thin",
+        len(flat_anchor_hits) == 0,
+        "主/副锚点 prompt_en 禁用 `razor-thin`/`paper-thin` 反物理压扁词（防脆壳/厚织物被生图压扁），请改用精确物理厚度或 `ultra-shallow focal plane`。",
     )
 
     record_check(
@@ -1136,12 +1471,48 @@ def compile_timeline(
         f"名义总时长超出 [{min_dur:.1f}s, {max_dur:.1f}s] 门禁，请调整分幕时长或配置 duration_bounds_sec。",
     )
 
+    # RC-2 TTS budget with mandatory Top-5 longest shots + trim advice on overflow
+    tts_top5_longest: List[Dict[str, Any]] = []
+    if tts_projected_sec > max_dur:
+        excess_sec = round(tts_projected_sec - max_dur, 2)
+        ranked = sorted(
+            shot_tts_records,
+            key=lambda r: (r["tts_sec"], r["cjk_a"] + r["cjk_b"]),
+            reverse=True,
+        )[:5]
+        per_shot_sec_target = excess_sec / max(1, len(ranked))
+        top5_parts: List[str] = []
+        for rec in ranked:
+            rate = EST_RATE_B_CJK if (rec["cjk_b"] > 0 and rec["cjk_a"] == 0) else EST_RATE_A_CJK
+            rec_total_cjk = rec["cjk_a"] + rec["cjk_b"]
+            suggested_trim = max(2, math.ceil(per_shot_sec_target * rate)) if rec_total_cjk > 0 else 0
+            if rec_total_cjk > 0:
+                suggested_trim = min(suggested_trim, max(1, rec_total_cjk - 2))
+            tts_top5_longest.append(
+                {
+                    "shot_id": rec["shot_id"],
+                    "tts_sec": rec["tts_sec"],
+                    "cjk_a": rec["cjk_a"],
+                    "cjk_b": rec["cjk_b"],
+                    "suggested_trim_cjk": suggested_trim,
+                }
+            )
+            top5_parts.append(
+                f"{rec['shot_id']}({rec['tts_sec']:.2f}s, A={rec['cjk_a']}/B={rec['cjk_b']}字, 建议裁~{suggested_trim}字)"
+            )
+        tts_advice = (
+            f"按真实配音语速估算总时长 {tts_projected_sec:.2f}s 超出上限 {max_dur:.1f}s (+{excess_sec:.2f}s)！"
+            f"Top-5 最长镜: {'; '.join(top5_parts)}"
+        )
+    else:
+        tts_advice = f"按真实配音语速估算总时长 {tts_projected_sec:.2f}s 低于下限 {min_dur:.1f}s，请适当充实分幕旁白或镜头呼吸时长。"
+
     record_check(
         "TTS 实证语速预算时长 (RC-2)",
         f"预估 {tts_projected_sec:.2f}s ({total_cjk_chars} 汉字)",
         f"{min_dur:.2f}s – {max_dur:.2f}s (A@4.10/B@1.95字/s)",
         min_dur <= tts_projected_sec <= max_dur,
-        f"按真实配音语速估算总时长 {tts_projected_sec:.2f}s 越界 [{min_dur:.1f}s, {max_dur:.1f}s]，请精简台词字数至 ~440–485 字！",
+        tts_advice,
     )
 
     record_check(
@@ -1162,7 +1533,7 @@ def compile_timeline(
 
     record_check(
         "常规幕单镜时长红线",
-        "全部合规" if not out_of_bound_shots else f"越界: {', '.join(out_of_bound_shots[:6])}",
+        "全部合规" if not out_of_bound_shots else f"越界: {', '.join(out_of_bound_shots)}",
         "常规幕单镜 [1.50s, 6.00s]",
         len(out_of_bound_shots) == 0,
         "非蒙太奇常规幕单镜严禁 <1.50s 或 >6.00s（碎剪幕请设 is_montage_act: true）。",
@@ -1176,12 +1547,14 @@ def compile_timeline(
         "单个正片分幕过短或过长，易破坏四幕递进节奏。",
     )
 
+    # Soft WARN: rhetoric_formulas < 2
     record_check(
         "分幕修辞公式密度",
         "每幕 >=2 条" if not low_rhetoric_acts else f"不足: {', '.join(low_rhetoric_acts)}",
         "每正片幕 rhetoric_formulas >= 2",
         len(low_rhetoric_acts) == 0,
-        "每个正片分幕必须显式声明至少 2 条王左修辞公式。",
+        "建议每个正片分幕显式声明至少 2 条王左修辞公式。",
+        fail_severity="WARN",
     )
 
     record_check(
@@ -1202,7 +1575,7 @@ def compile_timeline(
 
     record_check(
         "锚点引用完整性",
-        "0 悬空引用" if not bad_anchor_refs else f"未定义: {', '.join(bad_anchor_refs[:6])}",
+        "0 悬空引用" if not bad_anchor_refs else f"未定义: {', '.join(bad_anchor_refs)}",
         "所有 anchor_refs / end_anchor_refs 已定义",
         len(bad_anchor_refs) == 0,
         "镜头引用了未在 `anchors` 中声明的锚点 ID，请补齐定义或修正引用。",
@@ -1214,15 +1587,22 @@ def compile_timeline(
         char_missing.append("缺禁手表/禁配饰锁(bare wrists/NO watch/NO jewelry)")
     if not char_has_anti_plastic:
         char_missing.append("缺去塑料感/真实毛孔胶片词")
+    char_fail_sev = "WARN" if (char_has_anti_plastic and not char_has_no_jewelry and char_is_winter_or_gloved) else "FAIL"
+    char_advice = (
+        "冬装/手套角色未显式写明 `bare wrists`，已降级为软告警；若袖口露出手腕建议补入 `NO watch, NO jewelry`。"
+        if char_fail_sev == "WARN"
+        else "请在 `character_anchor` 中写明 `bare wrists, NO watch, NO jewelry` 及真实皮肤毛孔/35mm胶片质感词。"
+    )
     record_check(
         "角色锚点防塑料与禁配饰锁",
         "已显式锁死" if char_lock_ok else "; ".join(char_missing),
         "含 bare wrists/NO watch 与真实皮肤胶片词",
         char_lock_ok,
-        "请在 `character_anchor` 中写明 `bare wrists, NO watch, NO jewelry` 及真实皮肤毛孔/35mm胶片质感词。",
+        char_advice,
+        fail_severity=char_fail_sev,
     )
 
-    # Prop Geometry Lock gate (RC-5) — v2.0 fix: prop_shots_total == 0 MUST FAIL when prop_anchor exists!
+    # Prop Geometry Lock gate (RC-5) — prop_shots_total == 0 MUST FAIL when prop_anchor exists!
     if compat_v1 and not mandatory_tokens:
         record_check(
             "道具几何锁死词覆盖率 (RC-5)",
@@ -1242,7 +1622,7 @@ def compile_timeline(
             advice_prop = f"已声明主道具锚点 `{prop_id}` 但正片无任何镜头引用它（或全部被标记变体），请至少在核心道具镜 `anchor_refs` 中绑定 `{prop_id}`！"
         else:
             actual_prop = f"{prop_shots_passed}/{prop_shots_total} ({cov_pct:.1f}%)"
-            advice_prop = f"以下道具镜缺少几何锁死词: {', '.join(prop_shots_failed_ids[:6])}（或对变形镜显式标 allow_prop_metamorphosis: true）。"
+            advice_prop = f"以下道具镜缺少几何锁死词: {', '.join(prop_shots_failed_ids)}（或对变形镜显式标 allow_prop_metamorphosis: true）。"
         record_check(
             "道具几何锁死词覆盖率 (RC-5)",
             actual_prop,
@@ -1263,11 +1643,11 @@ def compile_timeline(
         fail_severity="WARN" if compat_v1 else "FAIL",
     )
 
-    # MC-12: Competitor retail/luxury brand lint in AIGC prompts (E-A2)
+    # MC-12: Competitor retail/luxury brand lint in AIGC prompts (E-A2, full untruncated hit list)
     comp_hits = scan_competitor_brands(spec, compiled_sections=compiled_sections)
     record_check(
         "提示词竞品品牌词禁令 (MC-12)",
-        "0 命中" if not comp_hits else f"命中: {', '.join(f'{b}@{f}' for b, f in comp_hits[:5])}",
+        "0 命中" if not comp_hits else f"命中: {', '.join(f'{b}@{f}' for b, f in comp_hits)}",
         "0 真实商业/顶奢竞品品牌词",
         len(comp_hits) == 0 or compat_v1,
         "AIGC 提示词严禁出现真实商业/顶奢品牌名（含负向词），统一改用泛化 `NO commercial logos, NO brand text`。",
@@ -1287,7 +1667,7 @@ def compile_timeline(
 
     record_check(
         "B 轨禁塞停顿舞台指令 (MC-12)",
-        "0 违规" if not b_pause_hits else f"命中停顿词: {', '.join(b_pause_hits[:6])}",
+        "0 违规" if not b_pause_hits else f"命中停顿词: {', '.join(b_pause_hits)}",
         "B 轨 luxury_vo 0 停顿舞台指令",
         len(b_pause_hits) == 0 or compat_v1,
         "禁止在 B 轨 `luxury_vo` 中写入 `(停顿2秒)`/`[沉默]` 等指令词导致配音时长膨胀。",
@@ -1317,7 +1697,46 @@ def compile_timeline(
         "大片字卡出现时底部解说字幕必须彻底清屏。",
     )
 
-    # Build unified v2.0 `timeline_25fps.json` payload (includes full SSOT transition palettes for Swift!)
+    # Soft WARN gates (never block --strict exit code)
+    record_check(
+        "风土实证考据事实 (terroir_research.real_facts)",
+        f"已收录 {len(real_facts)} 条" if real_facts else "为空",
+        "terroir_research.real_facts >= 1 条核验事实",
+        len(real_facts) > 0,
+        "建议在 `terroir_research.real_facts` 中补录至少 1 条核验过的真实风土/工艺事实，防文案空心化。",
+        fail_severity="WARN",
+    )
+
+    record_check(
+        "Track B 字卡双行换行建议",
+        "全部合规" if not long_single_line_cards else f"超12字无换行: {', '.join(long_single_line_cards)}",
+        f"超 {TRACK_B_SINGLE_LINE_WARN_MAX} 字字卡建议使用 ' / ' 或 '\\n' 分行",
+        len(long_single_line_cards) == 0,
+        "Track B 单行超过 12 字易压迫画面主体，建议用 `' / '` 或 `'\\n'` 显式拆为双行。",
+        fail_severity="WARN",
+    )
+
+    record_check(
+        "连续三声变调高危词提醒",
+        "0 命中" if not sandhi_hits else f"命中 {len(sandhi_hits)} 项: {'; '.join(sandhi_hits)}",
+        "配音前核对连续上声变调词",
+        len(sandhi_hits) == 0,
+        "检测到高频连续上声（三声）易变调词组，建议在 VO Brief 或 `terroir_research.polyphone_pronunciations` 中标清读音。",
+        fail_severity="WARN",
+    )
+
+    if detected_polyphones:
+        poly_terms = ", ".join(p["term"] for p in detected_polyphones)
+        record_check(
+            "多音字词典自动命中 (INFO)",
+            f"命中 {len(detected_polyphones)} 词: {poly_terms}",
+            "将自动注入 VO Brief 多音字表",
+            False,
+            "已自动匹配多音字发音注记，VO 分批派发时将按批精准注入。",
+            fail_severity="INFO",
+        )
+
+    # Build unified `timeline_25fps.json` payload (includes full SSOT transition palettes for Swift!)
     transition_pub = {
         "preset": transition_style["preset"],
         "frames": transition_style["frames"],
@@ -1359,17 +1778,21 @@ def compile_timeline(
         "events": flat_timeline_events,
     }
 
-    hard_failures = [c for c in checks if c["status"] != "PASS"]
+    hard_failures = [c for c in checks if c["status"] == "FAIL"]
+    soft_warnings = [c for c in checks if c["status"] == "WARN"]
+    info_checks = [c for c in checks if c["status"] == "INFO"]
 
     return {
         "sections": compiled_sections,
         "total_frames": total_frames,
         "total_duration_sec": total_duration_sec,
         "tts_projected_sec": tts_projected_sec,
+        "tts_top5_longest_shots": tts_top5_longest,
         "total_cjk_chars": total_cjk_chars,
         "track_a_cjk_chars": track_a_cjk_chars,
         "track_b_cjk_chars": track_b_cjk_chars,
         "detected_polyphones": detected_polyphones,
+        "sandhi_candidates": sandhi_hits,
         "s01_cjk_chars": s01_cjk_chars,
         "s01_est_sec": s01_est_sec,
         "total_shots": total_shots,
@@ -1387,6 +1810,9 @@ def compile_timeline(
         "checks": checks,
         "warnings": warnings,
         "hard_failures": hard_failures,
+        "soft_warnings": soft_warnings,
+        "info_checks": info_checks,
+        "info_notices": info_notices,
         "timeline_25fps": timeline_25fps,
     }
 
@@ -1466,7 +1892,7 @@ def render_storyboard_md(spec: Dict[str, Any], timeline: Dict[str, Any]) -> str:
     lines.append("")
 
     # Section 2: Rhythm QA Dashboard
-    lines.append("## 二、 节奏体检与 v2.0 爆款红线仪表盘")
+    lines.append(f"## 二、 节奏体检与 v{VERSION} 爆款红线仪表盘")
     lines.append("")
     lines.append("| 校验维度 | 实测编译值 | 目标红线区间 | 状态 | 诊断与调优说明 |")
     lines.append("| :--- | :--- | :--- | :---: | :--- |")
@@ -1474,7 +1900,9 @@ def render_storyboard_md(spec: Dict[str, Any], timeline: Dict[str, Any]) -> str:
         if chk["status"] == "PASS":
             badge = "🟢 PASS"
         elif chk["status"] == "FAIL":
-            badge = "🔴 FAIL"
+            badge = "🔴 ERROR"
+        elif chk["status"] == "INFO":
+            badge = "🔵 INFO"
         else:
             badge = "🟠 WARN"
         lines.append(f"| **{chk['metric']}** | `{chk['actual']}` | `{chk['target']}` | {badge} | {chk['advice']} |")
@@ -1692,11 +2120,13 @@ def render_srt(cues: List[Tuple[int, int, str]]) -> str:
 
 def compile_package(
     spec_data: Dict[str, Any],
-    out_dir: Path,
+    out_dir: Optional[Path],
     compat_v1: bool = False,
     min_duration_sec: Optional[float] = None,
     max_duration_sec: Optional[float] = None,
     registry_path: Optional[Path] = None,
+    strict: bool = False,
+    write_outputs: bool = True,
 ) -> Dict[str, Any]:
     normalized, _ = validate_and_normalize_spec(
         spec_data,
@@ -1706,34 +2136,45 @@ def compile_package(
     )
     timeline = compile_timeline(normalized, registry_path=registry_path)
 
-    out_dir.mkdir(parents=True, exist_ok=True)
-    p_story = out_dir / "01_director_storyboard.md"
-    p_aigc = out_dir / "02_aigc_prompts_pack.md"
-    p_dir_srt = out_dir / "03_director_narration.srt"
-    p_lux_srt = out_dir / "04_luxury_slogan_cards.srt"
-    p_tl_json = out_dir / "timeline_25fps.json"
+    failed_strict = bool(strict and not compat_v1 and timeline["hard_failures"])
+    written_files: List[str] = []
 
-    p_story.write_text(render_storyboard_md(normalized, timeline), encoding="utf-8")
-    p_aigc.write_text(render_aigc_prompts_md(normalized, timeline), encoding="utf-8")
-    p_dir_srt.write_text(render_srt(timeline["director_srt_cues"]), encoding="utf-8")
-    p_lux_srt.write_text(render_srt(timeline["luxury_srt_cues"]), encoding="utf-8")
-    p_tl_json.write_text(
-        json.dumps(timeline["timeline_25fps"], ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
+    # Pre-write strict gate: ZERO disk writes when --strict fails or --validate-only is active
+    if write_outputs and not failed_strict:
+        if out_dir is None:
+            raise ValueError("out_dir is required when write_outputs=True")
+        out_dir.mkdir(parents=True, exist_ok=True)
+        p_story = out_dir / "01_director_storyboard.md"
+        p_aigc = out_dir / "02_aigc_prompts_pack.md"
+        p_dir_srt = out_dir / "03_director_narration.srt"
+        p_lux_srt = out_dir / "04_luxury_slogan_cards.srt"
+        p_tl_json = out_dir / "timeline_25fps.json"
+
+        p_story.write_text(render_storyboard_md(normalized, timeline), encoding="utf-8")
+        p_aigc.write_text(render_aigc_prompts_md(normalized, timeline), encoding="utf-8")
+        p_dir_srt.write_text(render_srt(timeline["director_srt_cues"]), encoding="utf-8")
+        p_lux_srt.write_text(render_srt(timeline["luxury_srt_cues"]), encoding="utf-8")
+        p_tl_json.write_text(
+            json.dumps(timeline["timeline_25fps"], ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        written_files = [str(p_story), str(p_aigc), str(p_dir_srt), str(p_lux_srt), str(p_tl_json)]
 
     return {
-        "out_dir": str(out_dir.resolve()),
-        "files": [str(p_story), str(p_aigc), str(p_dir_srt), str(p_lux_srt), str(p_tl_json)],
+        "out_dir": str(out_dir.resolve()) if out_dir is not None else "",
+        "files": written_files,
+        "wrote_files": bool(written_files),
+        "failed_strict": failed_strict,
         "timeline": timeline,
     }
 
 
 def build_self_test_spec() -> Dict[str, Any]:
     """
-    Builds a canonical v2.0 35-shot TVC spec (`haute_horology_engineering` + `horology_iris`),
+    Builds a canonical 35-shot TVC spec (`haute_horology_engineering` + `horology_iris`),
     compact CJK <= 440 chars (TTS projected ~148s <= 180s), full geometry tokens,
-    endcard_has_baked_slogan: false, and explicit empty `end_anchor_refs: []` match-cut shot.
+    cover_hero_prompt_en, terroir_research.real_facts, endcard_has_baked_slogan: false,
+    and explicit empty `end_anchor_refs: []` match-cut shot.
     """
 
     def mk_shot(
@@ -1821,6 +2262,20 @@ def build_self_test_spec() -> Dict[str, Any]:
             "logo_prompt_en": "Minimalist Swiss watchmaking atelier endcard plate: right 1/3 edge of a 36cm brushed stainless steel washbasin with rolled rim on dark walnut table, left 2/3 clean charcoal-walnut negative space reserved for vector typography, Kodak Vision3 500T 35mm film grain. Strictly NO text, NO watermark.",
             "typography_style": "画面正中象牙白极细无衬线体（Tracking +340，零标点全角大空格断句）+ 双层 Didot 罗马衬线落版",
         },
+        "terroir_research": {
+            "real_facts": [
+                "国标 304 奥氏体不锈钢含铬约 18%、镍约 8%，冷冲压一次成型卷边工艺可显著提升盆口抗变形刚度。",
+                "常见 36cm 宿舍圆盆采用外侧拉丝防刮、内壁抛光镜面双工艺，单价普遍在 9.9 至 19.9 元区间。",
+            ],
+        },
+        "cover_hero_prompt_en": (
+            "16:9 Swiss haute horology editorial hero cover photograph. Left 45% clean dark charcoal-walnut "
+            "negative space reserved for headline typography; bottom-right 22% by 28% area kept dark and uncluttered "
+            "as a duration safe zone. Positioned at the right golden third on a dark walnut watchmaker bench sits a "
+            "single sculptural 36cm brushed stainless steel washbasin with rolled rim and mirror interior floral etching, "
+            "raked by crisp 45-degree warm amber rim light and cool sapphire north-window fill. Shot on ARRI Alexa 65, "
+            "Panavision Primo 70mm, Kodak Vision3 500T 35mm film grain. Strictly NO text, NO subtitles, NO watermark, NO commercial logos."
+        ),
         "anchors": {
             "prop_anchor": {
                 "id": "ANCHOR_PROP_01",
@@ -1872,7 +2327,7 @@ def build_self_test_spec() -> Dict[str, Any]:
                     mk_shot("S02", 4.0, "director", "100mm极微距 (ECU)", "极慢横移", "硬斜光切过卷边圆弧，宛如铂金表圈", d_vo="先拍卷边圆弧，绝不露全貌。"),
                     mk_shot("S03", 3.8, "director", "100mm极微距 (ECU)", "缓慢推镜", "拉丝金属壁面细微水珠与微尘", d_vo="九块九的东西，越藏越贵。"),
                     mk_shot("S04", 4.0, "director", "俯拍特写 (CU)", "贴桌面斜移", "胡桃木台面铺手工铜版几何三视图", d_vo="手绘三视图，改叫冷锻表壳。"),
-                    mk_shot("S05", 4.6, "hybrid", "微距仰拍 (CU)", "暗场慢旋", "银盆在暖金焦外虚空缓转", d_vo="这叫——", l_vo="冷锻月光银。", l_card="冷锻月光银    24/7 恒温光泽", sfx="金属低频共鸣"),
+                    mk_shot("S05", 4.6, "hybrid", "微距仰拍 (CU)", "暗场慢旋", "银盆在暖金焦外虚空缓转", d_vo="这叫——", l_vo="冷锻月光银。", l_card="冷锻月光银 / 24/7 恒温光泽", sfx="金属低频共鸣"),
                     mk_shot("S06", 4.2, "luxury", "极微距特写 (ECU)", "固定浅景深", "一滴清水坠入盆底镜面泛起银色涟漪", l_vo="不惧水火。", l_card="真 正 的 奢 华 / 从 不 惧 怕 水 火", sfx="120fps清脆水滴声"),
                     mk_shot("S07", 3.8, "director", "近景 (MCU)", "缓慢拉镜", "银盆静置胡桃木制表台，蓝宝石冷光流淌", d_vo="名字听不懂，身价立刻翻倍。"),
                     mk_shot(
@@ -1905,7 +2360,7 @@ def build_self_test_spec() -> Dict[str, Any]:
                     mk_shot("S12", 3.8, "director", "近景仰拍 (MCU)", "缓慢微旋", "男模双手捧盆迎向斜阳低头凝视", d_vo="眼神越悲悯，单价越离谱。", refs=["ANCHOR_PROP_01", "ANCHOR_CHAR_01"]),
                     mk_shot("S13", 4.2, "director", "近景正面 (CU)", "固定对称", "男模竖举银盆遮住左半张脸冷视镜头", d_vo="只要遮住半张脸，自带五万溢价。", refs=["ANCHOR_PROP_01", "ANCHOR_CHAR_01"]),
                     mk_shot("S14", 3.8, "director", "中全景 (MLS)", "背影慢镜跟拍", "男模将银盆如圆盾般夹在腋下走向尽头", d_vo="高端大片，从不讨论怎么洗脸。", refs=["ANCHOR_PROP_01", "ANCHOR_CHAR_01"]),
-                    mk_shot("S15", 4.4, "luxury", "特写 (CU)", "慢速推近", "盆内镜面倒映男模侧颜与廊柱流光", l_vo="映照灵魂。", l_card="不 是 盛 放 清 水    而 是 映 照 灵 魂", refs=["ANCHOR_PROP_01", "ANCHOR_CHAR_01"]),
+                    mk_shot("S15", 4.4, "luxury", "特写 (CU)", "慢速推近", "盆内镜面倒映男模侧颜与廊柱流光", l_vo="映照灵魂。", l_card="不 是 盛 放 清 水 / 而 是 映 照 灵 魂", refs=["ANCHOR_PROP_01", "ANCHOR_CHAR_01"]),
                     mk_shot("S16", 3.6, "director", "近景 (MCU)", "前景廊柱横移", "男模指尖轻敲盆沿，镜头滑过石柱遮黑", d_vo="用好不是而是，九块九变九千九。", refs=["ANCHOR_PROP_01", "ANCHOR_CHAR_01"], sfx="指尖轻叩金属清音"),
                 ],
             },
@@ -1938,7 +2393,7 @@ def build_self_test_spec() -> Dict[str, Any]:
                     mk_shot("S27", 3.8, "director", "手部特写 (CU)", "固定微呼吸", "男模双手稳稳端平清水，水面微颤不洒", d_vo="总之，绝口不提它能洗脸。", refs=["ANCHOR_PROP_01", "ANCHOR_CHAR_01"]),
                     mk_shot("S28", 3.6, "director", "面部大特写 (ECU)", "极慢推近", "男模深邃眼眸倒映海天转头直视", d_vo="沉下嗓子，给出终极答案。", refs=["ANCHOR_CHAR_01"]),
                     mk_shot("S29", 4.2, "luxury", "远景对称 (LS)", "固定长凝视", "悬崖孤影端盆独立，天地留白", l_vo="世界总在起浪。", l_card="世 界    总 在 制 造 风 浪", refs=["ANCHOR_PROP_01", "ANCHOR_CHAR_01"]),
-                    mk_shot("S30", 4.6, "luxury", "微距俯拍 (CU)", "极慢拉镜", "盆面平静如镜倒映金色晚霞飞鸟", l_vo="从容是端平汪洋。", l_card="真 正 的 从 容    是 端 平 自 己 的 汪 洋", refs=["ANCHOR_PROP_01"]),
+                    mk_shot("S30", 4.6, "luxury", "微距俯拍 (CU)", "极慢拉镜", "盆面平静如镜倒映金色晚霞飞鸟", l_vo="从容是端平汪洋。", l_card="真 正 的 从 容 / 是 端 平 自 己 的 汪 洋", refs=["ANCHOR_PROP_01"]),
                     mk_shot("S31", 3.6, "director", "中近景 (MCU)", "慢动作转身", "男模将清水泼向空中化作金色水幕", d_vo="这时候，谁还敢往里泡脚？", refs=["ANCHOR_PROP_01", "ANCHOR_CHAR_01"], sfx="120fps水幕散落声"),
                     mk_shot("S32", 3.4, "director", "近景 (CU)", "缓慢俯摇", "石柱长廊青石地面，银盆静卧光影交界", d_vo="最后，打上四个大写字母收尾："),
                     mk_shot("S33", 2.8, "silent", "极特写 (ECU)", "45度流光微移", "夕阳沿着不锈钢卷边滑过凌厉高光", sfx="Sub-bass 低频蓄力"),
@@ -1978,7 +2433,7 @@ def _verify_self_test_outputs(result: Dict[str, Any]) -> None:
     for fp in files:
         assert fp.exists() and fp.stat().st_size > 200, f"Deliverable missing or empty: {fp}"
 
-    # Verify timeline_25fps.json v2 schema
+    # Verify timeline_25fps.json schema
     tl_json = json.loads(files[4].read_text(encoding="utf-8"))
     assert tl_json["schema_version"] == "2.0"
     assert tl_json["transition_style"]["preset"] == "horology_iris"
@@ -2013,8 +2468,8 @@ def _verify_self_test_outputs(result: Dict[str, Any]) -> None:
 
 
 def _run_negative_unit_tests(base_spec: Dict[str, Any]) -> None:
-    """Runs the 6 mandatory v2.0 negative & regression unit assertions."""
-    # Test 1: >650 CJK chars triggers TTS budget failure
+    """Runs mandatory negative & regression unit assertions for 3-tier strict compiler."""
+    # Test 1: >650 CJK chars triggers TTS budget failure & outputs Top-5 longest shots
     spec1 = copy.deepcopy(base_spec)
     for act in spec1["acts"]:
         for sh in act["shots"]:
@@ -2024,15 +2479,30 @@ def _run_negative_unit_tests(base_spec: Dict[str, Any]) -> None:
     tl1 = compile_timeline(norm1)
     assert tl1["total_cjk_chars"] > 650, f"Test 1 setup expected >650 CJK chars, got {tl1['total_cjk_chars']}"
     tts_chk = next(c for c in tl1["checks"] if "TTS" in c["metric"])
-    assert tts_chk["status"] != "PASS", f"Test 1 FAILED: >650 CJK chars did not fail TTS budget check! ({tl1['tts_projected_sec']}s)"
+    assert tts_chk["status"] == "FAIL", f"Test 1 FAILED: >650 CJK chars did not fail TTS budget check! ({tl1['tts_projected_sec']}s)"
+    assert "Top-5" in tts_chk["advice"] and len(tl1["tts_top5_longest_shots"]) == 5
 
-    # Test 2: S01 > 15 chars fails cold-open check
+    # Test 2: S01 > 18 chars fails cold-open check; S01 missing middle core word fails ERROR; omitting leading '如何' is WARN
     spec2 = copy.deepcopy(base_spec)
     spec2["cold_open"]["shots"][0]["director_vo"] = "如何把咱们宿舍天天用来洗脚的九块九不锈钢大脸盆拍成彻底买不起的样子"
     norm2, _ = validate_and_normalize_spec(spec2)
     tl2 = compile_timeline(norm2)
-    co_chk = next(c for c in tl2["checks"] if "S01" in c["metric"])
-    assert co_chk["status"] != "PASS", "Test 2 FAILED: S01 > 15 chars did not fail cold-open check!"
+    co_chk = next(c for c in tl2["checks"] if "S01" in c["metric"] and "字数" in c["metric"])
+    assert co_chk["status"] == "FAIL", "Test 2 FAILED: S01 > 18 chars did not fail cold-open check!"
+
+    spec2b = copy.deepcopy(base_spec)
+    spec2b["titles"]["inner_title"] = "如何把东北省服  拍得让人穿不起"
+    spec2b["cold_open"]["shots"][0]["director_vo"] = "如何把东北省服，拍得穿不起"
+    tl2b = compile_timeline(validate_and_normalize_spec(spec2b)[0])
+    s01_sync_b = next(c for c in tl2b["checks"] if "声画核心词" in c["metric"])
+    assert s01_sync_b["status"] == "FAIL", "Test 2b FAILED: missing middle core chars must be Hard ERROR!"
+
+    spec2c = copy.deepcopy(base_spec)
+    spec2c["cold_open"]["shots"][0]["director_vo"] = "把宿舍省盆，拍成买不起的样子"
+    tl2c = compile_timeline(validate_and_normalize_spec(spec2c)[0])
+    s01_sync_c = next(c for c in tl2c["checks"] if "声画核心词" in c["metric"])
+    assert s01_sync_c["status"] == "WARN", "Test 2c FAILED: omitting leading '如何' must downgrade to Soft WARN!"
+    assert not tl2c["hard_failures"], f"Test 2c FAILED: WARN must not enter hard_failures: {tl2c['hard_failures']}"
 
     # Test 3: invalid naming_algorithm fails validation
     spec3 = copy.deepcopy(base_spec)
@@ -2044,9 +2514,9 @@ def _run_negative_unit_tests(base_spec: Dict[str, Any]) -> None:
         raised = "naming_algorithm" in str(exc)
     assert raised, "Test 3 FAILED: invalid naming_algorithm did not raise SpecValidationError!"
 
-    # Test 4: "24/7" luxury card stays intact (does NOT split on bare '/')
+    # Test 4: "24/7" luxury card stays intact (does NOT split on bare '/') and ALL 8 archetypes split ' / ' -> '\n'
     card_247 = format_luxury_card_text("24/7 恒温守护 / 1/100 精度", "haute_horology_engineering")
-    assert card_247 == "24/7 恒温守护    1/100 精度", f"Test 4 FAILED: '24/7' corrupted -> {card_247!r}"
+    assert card_247 == "24/7 恒温守护\n1/100 精度", f"Test 4 FAILED: unified newline card corrupted -> {card_247!r}"
     card_cn = format_luxury_card_text("24/7 匠心 / 千年一器", "chinese_imperial_liquor")
     assert card_cn == "24/7 匠心\n千年一器", f"Test 4 FAILED: CN card corrupted -> {card_cn!r}"
 
@@ -2056,12 +2526,12 @@ def _run_negative_unit_tests(base_spec: Dict[str, Any]) -> None:
     norm5, _ = validate_and_normalize_spec(spec5)
     tl5 = compile_timeline(norm5)
     geom_chk = next(c for c in tl5["checks"] if "RC-5" in c["metric"])
-    assert geom_chk["status"] != "PASS", "Test 5 FAILED: missing mandatory_geometry_tokens did not fail strict check!"
+    assert geom_chk["status"] == "FAIL", "Test 5 FAILED: missing mandatory_geometry_tokens did not fail strict check!"
     sanitized = prompt_sanitizer("Macro of ANCHOR_PROP_01 (ANCHOR_CHAR_01) on dark walnut table.", is_caviar_topic=False)
     assert "ANCHOR_PROP_01" not in sanitized and "ANCHOR_CHAR_01" not in sanitized, f"Test 5 FAILED: anchor leaked -> {sanitized!r}"
     assert "NO caviar eggs, NO black fish roe, NO commercial logos" in sanitized, f"Test 5 FAILED: missing anti-caviar guard -> {sanitized!r}"
 
-    # Test 6: end_anchor_refs: [] preserved as [] + dynamic registry cliche check triggers
+    # Test 6: end_anchor_refs: [] preserved as [] + dynamic registry cliche check triggers + zero disk write on strict fail
     norm6, _ = validate_and_normalize_spec(copy.deepcopy(base_spec))
     tl6 = compile_timeline(norm6)
     s08_ev = next(ev for sec in tl6["sections"] for ev in sec["events"] if ev["shot_id"] == "S08")
@@ -2087,27 +2557,41 @@ def _run_negative_unit_tests(base_spec: Dict[str, Any]) -> None:
             ),
             encoding="utf-8",
         )
-        norm6b, _ = validate_and_normalize_spec(spec6)
-        tl6b = compile_timeline(norm6b, registry_path=reg_file)
+        strict_out = Path(rtmp) / "must_not_be_created"
+        res6b = compile_package(spec6, strict_out, registry_path=reg_file, strict=True)
+        assert res6b["failed_strict"] is True and not strict_out.exists(), (
+            "Test 6 FAILED: --strict failure wrote files to disk!"
+        )
+        tl6b = res6b["timeline"]
         rc4_chk = next(c for c in tl6b["checks"] if "RC-4" in c["metric"])
-        assert rc4_chk["status"] != "PASS", "Test 6 FAILED: dynamic registry & cliche check did not trigger!"
+        assert rc4_chk["status"] == "FAIL", "Test 6 FAILED: dynamic registry & cliche check did not trigger!"
         assert "黑板岩" in rc4_chk["actual"] and "料理镊" in rc4_chk["actual"] and "近3期重复母版" in rc4_chk["actual"], (
             f"Test 6 FAILED: expected cliche + registry collision details, got: {rc4_chk['actual']}"
         )
 
+    # Test 7: director mode + luxury_card & razor-thin anchor prompt both trigger Hard ERROR
+    spec7 = copy.deepcopy(base_spec)
+    spec7["acts"][0]["shots"][0]["luxury_card"] = "非法字卡"
+    spec7["anchors"]["prop_anchor"]["prompt_en"] += " Features a razor-thin metallic edge."
+    tl7 = compile_timeline(validate_and_normalize_spec(spec7)[0])
+    dir_chk = next(c for c in tl7["checks"] if "禁填高奢字卡" in c["metric"])
+    flat_chk = next(c for c in tl7["checks"] if "反物理压扁词" in c["metric"])
+    assert dir_chk["status"] == "FAIL", "Test 7 FAILED: director + luxury_card did not trigger Hard ERROR!"
+    assert flat_chk["status"] == "FAIL", "Test 7 FAILED: razor-thin in anchor prompt did not trigger Hard ERROR!"
+
 
 def run_self_test(custom_out_dir: Optional[str] = None) -> int:
-    print(f"▶ Running Luxury Parody TVC Compiler v{VERSION} Self-Test (25fps + 6 Negative Unit Tests)...")
+    print(f"▶ Running Luxury Parody TVC Compiler v{VERSION} Self-Test (25fps + 7 Negative Unit Tests)...")
     spec = build_self_test_spec()
 
     if custom_out_dir:
         out_path = Path(custom_out_dir)
-        result = compile_package(spec, out_path)
+        result = compile_package(spec, out_path, strict=True)
         _verify_self_test_outputs(result)
     else:
         with tempfile.TemporaryDirectory(prefix="luxury_tvc_selftest_") as tmpdir:
             out_path = Path(tmpdir)
-            result = compile_package(spec, out_path)
+            result = compile_package(spec, out_path, strict=True)
             _verify_self_test_outputs(result)
 
     _run_negative_unit_tests(spec)
@@ -2115,12 +2599,12 @@ def run_self_test(custom_out_dir: Optional[str] = None) -> int:
     tl = result["timeline"]
     ts = tl["transition_style"]
     print(
-        f"✅ SELF-TEST PASSED (0 errors, {len(tl['warnings'])} warnings, 6/6 negative unit tests PASS)\n"
+        f"✅ SELF-TEST PASSED (0 errors, {len(tl['soft_warnings'])} warnings, 7/7 negative unit tests PASS)\n"
         f"   • Total Duration : {tl['total_duration_sec']:.2f}s ({tl['total_frames']} frames @ {FPS}fps) | TTS Projected: {tl['tts_projected_sec']:.2f}s ({tl['total_cjk_chars']} CJK chars)\n"
         f"   • Shots & Trans  : {tl['total_shots']} shots + {tl['shutter_count']} × {ts['frames']}f `{ts['preset']}`\n"
         f"   • Overall ASL    : {tl['overall_asl']:.2f}s/shot (Target: [2.20s, 6.00s])\n"
         f"   • Dual-Track Mix : Director {tl['director_ratio_pct']:.1f}% vs Luxury {tl['luxury_ratio_pct']:.1f}% (Target: [10%, 35%])\n"
-        f"   • Deliverables   : 5 files (including timeline_25fps.json v2.0)\n"
+        f"   • Deliverables   : 5 files (including timeline_25fps.json schema 2.0)\n"
         f"   • SRT Cues       : {len(tl['director_srt_cues'])} director cues / {len(tl['luxury_srt_cues'])} luxury card cues (0ms overlap)"
     )
     return 0
@@ -2132,10 +2616,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
     parser.add_argument("spec_json", nargs="?", help="Path to input spec.json")
     parser.add_argument("--out-dir", help="Output directory for the 5 compiled deliverables")
-    parser.add_argument("--self-test", action="store_true", help="Run built-in v2.0 25fps schema, compilation & 6 negative unit tests")
-    parser.add_argument("--strict", dest="strict", action="store_true", default=True, help="Exit with code 3 on any redline FAIL/WARN (default: enabled)")
-    parser.add_argument("--no-strict", dest="strict", action="store_false", help="Do not fail exit code on redline warnings")
-    parser.add_argument("--compat-v1", action="store_true", help="Enable v1.0 legacy spec compatibility (maps legacy shutter presets to noir_jcut and relaxes v2-only strict gates)")
+    parser.add_argument("--self-test", action="store_true", help=f"Run built-in v{VERSION} 25fps schema, compilation & negative unit tests")
+    parser.add_argument("--validate-only", action="store_true", help="Run full validation & 3-tier gate checks without writing any files to disk (exit 0 on pass/warn, exit 3 on ERROR)")
+    parser.add_argument("--print-schema", action="store_true", help="Print compact authoritative JSON skeleton & current compiler thresholds and exit 0")
+    parser.add_argument("--strict", dest="strict", action="store_true", default=True, help="Exit with code 3 on any Hard ERROR with zero disk writes (default: enabled)")
+    parser.add_argument("--no-strict", dest="strict", action="store_false", help="Do not fail exit code on Hard ERROR gates")
+    parser.add_argument("--compat-v1", action="store_true", help="Enable v1.0 legacy spec compatibility (maps legacy shutter presets to noir_jcut and relaxes strict gates)")
     parser.add_argument("--min-duration-sec", type=float, default=None, help="Override minimum total duration gate in seconds (default 120.0)")
     parser.add_argument("--max-duration-sec", type=float, default=None, help="Override maximum total duration gate in seconds (default 180.0)")
     parser.add_argument("--registry", type=str, default=None, help="Optional path to tvc_series_registry.json (auto-discovered via discover_registry_path if omitted)")
@@ -2143,11 +2629,17 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--format", choices=("compact", "json", "verbose"), default="compact", help="Output format (default: compact)")
     args = parser.parse_args(argv)
 
+    if args.print_schema:
+        print(json.dumps(build_schema_summary(), ensure_ascii=False, indent=2))
+        return 0
+
     if args.self_test:
         return run_self_test(args.out_dir)
 
-    if not args.spec_json or not args.out_dir:
-        parser.error("必须提供 `<spec.json>` 与 `--out-dir <output_dir>`，或使用 `--self-test` 运行自检。")
+    if not args.spec_json:
+        parser.error("必须提供 `<spec.json>`（配合 `--out-dir <dir>` 或 `--validate-only`），或使用 `--self-test` / `--print-schema`。")
+    if not args.validate_only and not args.out_dir:
+        parser.error("编译落盘模式必须提供 `--out-dir <output_dir>`；若仅校验不写盘请传 `--validate-only`。")
 
     spec_path = Path(args.spec_json)
     if not spec_path.is_file():
@@ -2160,13 +2652,14 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"❌ JSON 语法解析失败 ({spec_path}): {exc}", file=sys.stderr)
         return 1
 
-    out_dir_path = Path(args.out_dir)
+    out_dir_path = Path(args.out_dir) if args.out_dir else None
+    reg_probe_dir = out_dir_path if out_dir_path is not None else spec_path.parent
     if args.no_registry:
         reg_path: Optional[Path] = None
     elif args.registry:
         reg_path = Path(args.registry)
     else:
-        cand = discover_registry_path(out_dir_path)
+        cand = discover_registry_path(reg_probe_dir)
         reg_path = cand if cand.is_file() else None
 
     try:
@@ -2177,6 +2670,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             min_duration_sec=args.min_duration_sec,
             max_duration_sec=args.max_duration_sec,
             registry_path=reg_path,
+            strict=args.strict,
+            write_outputs=not args.validate_only,
         )
     except SpecValidationError as exc:
         print(f"❌ spec.json 结构完整性校验未通过:\n{exc}", file=sys.stderr)
@@ -2184,23 +2679,31 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     tl = result["timeline"]
     ts = tl["transition_style"]
-    failed_strict = bool(tl["warnings"] and args.strict and not args.compat_v1 and tl["hard_failures"])
+    failed_strict = bool(result["failed_strict"])
+    soft_warnings = tl["soft_warnings"]
+    info_checks = tl["info_checks"]
 
     if args.format == "json":
         print(
             json.dumps(
                 {
                     "version": VERSION,
-                    "status": "FAIL" if failed_strict else ("WARN" if tl["warnings"] else "PASS"),
+                    "mode": "validate-only" if args.validate_only else "compile",
+                    "status": "ERROR" if failed_strict else ("WARN" if soft_warnings else "PASS"),
+                    "wrote_files": result["wrote_files"],
                     "out_dir": result["out_dir"],
                     "files": [os.path.basename(f) for f in result["files"]],
                     "total_duration_sec": tl["total_duration_sec"],
                     "tts_projected_sec": tl["tts_projected_sec"],
+                    "tts_top5_longest_shots": tl["tts_top5_longest_shots"],
                     "total_shots": tl["total_shots"],
                     "track_a_cjk": tl["track_a_cjk_chars"],
                     "track_b_cjk": tl["track_b_cjk_chars"],
                     "detected_polyphones_count": len(tl["detected_polyphones"]),
+                    "sandhi_candidates": tl["sandhi_candidates"],
                     "hard_failures": tl["hard_failures"],
+                    "soft_warnings": soft_warnings,
+                    "info_checks": info_checks,
                     "warnings": tl["warnings"],
                 },
                 ensure_ascii=False,
@@ -2210,42 +2713,60 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 3 if failed_strict else 0
 
     if args.format == "compact":
-        slug = spec_data.get("project_slug") or out_dir_path.name
-        if not tl["warnings"]:
-            print(
-                f"✅ PASS v{VERSION} | {slug} | {tl['total_duration_sec']:.2f}s ({tl['total_shots']}镜+{tl['shutter_count']}×{ts['preset']}) | "
-                f"TTS {tl['tts_projected_sec']:.1f}s (A={tl['track_a_cjk_chars']}/B={tl['track_b_cjk_chars']}) | {len(tl['checks'])}/{len(tl['checks'])} checks"
-            )
-            print(f"   out={result['out_dir']} | files={','.join(os.path.basename(f) for f in result['files'])}")
-            return 0
+        slug = spec_data.get("project_slug") or (out_dir_path.name if out_dir_path else spec_path.parent.name)
+        mode_tag = "VALIDATE-ONLY " if args.validate_only else ""
         for chk in tl["hard_failures"]:
-            print(f"[FAIL] {chk['metric']} ({chk['actual']} vs {chk['target']}) -> Fix: {chk['advice']}", file=sys.stderr)
+            print(f"[ERROR] {chk['metric']} ({chk['actual']} vs {chk['target']}) -> Fix: {chk['advice']}", file=sys.stderr)
+        for chk in soft_warnings:
+            print(f"[WARN] {chk['metric']} ({chk['actual']}) -> {chk['advice']}")
+        for chk in info_checks:
+            print(f"[INFO] {chk['metric']}: {chk['actual']}")
         if failed_strict:
-            print(f"❌ --strict 门禁阻断: {len(tl['hard_failures'])} 项未通过 (exit 3)", file=sys.stderr)
+            print(
+                f"❌ --strict 门禁阻断 ({mode_tag}零写盘): {len(tl['hard_failures'])} 项 ERROR / {len(soft_warnings)} 项 WARN (exit 3)",
+                file=sys.stderr,
+            )
             return 3
-        print(f"⚠️ WARN v{VERSION} | {slug} | {len(tl['warnings'])} warning(s) -> {result['out_dir']}")
+        badge = "⚠️ PASS-WITH-WARN" if soft_warnings else "✅ PASS"
+        print(
+            f"{badge} {mode_tag}v{VERSION} | {slug} | {tl['total_duration_sec']:.2f}s ({tl['total_shots']}镜+{tl['shutter_count']}×{ts['preset']}) | "
+            f"TTS {tl['tts_projected_sec']:.1f}s (A={tl['track_a_cjk_chars']}/B={tl['track_b_cjk_chars']}) | "
+            f"ERROR=0 WARN={len(soft_warnings)} INFO={len(info_checks)}"
+        )
+        if result["wrote_files"]:
+            print(f"   out={result['out_dir']} | files={','.join(os.path.basename(f) for f in result['files'])}")
         return 0
 
-    print(f"✅ 编译完成 (v{VERSION})！输出目录: {result['out_dir']}")
-    for fpath in result["files"]:
-        print(f"   • {os.path.basename(fpath)}")
+    mode_hdr = "校验完成 (validate-only，零写盘)" if args.validate_only else "编译完成"
+    if not failed_strict:
+        print(f"✅ {mode_hdr} (v{VERSION})！{('输出目录: ' + result['out_dir']) if result['wrote_files'] else ''}")
+        for fpath in result["files"]:
+            print(f"   • {os.path.basename(fpath)}")
     print(
         f"📊 时间轴摘要: 总时长 {tl['total_duration_sec']:.2f}s ({tl['total_frames']}f @ 25fps) | "
         f"TTS预估 {tl['tts_projected_sec']:.2f}s (A={tl['track_a_cjk_chars']}/B={tl['track_b_cjk_chars']}字) | "
         f"{tl['total_shots']} 镜 + {tl['shutter_count']} 次 `{ts['preset']}` ({ts['frames']}f) | "
         f"ASL {tl['overall_asl']:.2f}s | 大片态占比 {tl['luxury_ratio_pct']:.1f}%"
     )
-    if tl["warnings"]:
-        print("⚠️ 发现以下红线/兼容告警:")
-        for w in tl["warnings"]:
-            print(f"   - {w}")
-        if failed_strict:
-            print(
-                f"❌ --strict 门禁阻断：存在 {len(tl['hard_failures'])} 项未通过核心红线（退出码 3）。",
-                file=sys.stderr,
-            )
-            return 3
-    else:
+    if tl["hard_failures"]:
+        print("🔴 Hard ERROR 门禁阻断:")
+        for chk in tl["hard_failures"]:
+            print(f"   - [ERROR:{chk['metric']}] {chk['actual']} (目标 {chk['target']}) -> {chk['advice']}", file=sys.stderr)
+    if soft_warnings:
+        print("🟠 Soft WARN 建议项 (不阻塞退出):")
+        for chk in soft_warnings:
+            print(f"   - [WARN:{chk['metric']}] {chk['actual']} -> {chk['advice']}")
+    if info_checks:
+        print("🔵 INFO 信息摘要:")
+        for chk in info_checks:
+            print(f"   - [INFO:{chk['metric']}] {chk['actual']}")
+    if failed_strict:
+        print(
+            f"❌ --strict 门禁阻断（零写盘）：存在 {len(tl['hard_failures'])} 项未通过核心 ERROR 红线（退出码 3）。",
+            file=sys.stderr,
+        )
+        return 3
+    if not tl["hard_failures"] and not soft_warnings:
         print(f"🟢 全部 {len(tl['checks'])} 项 v{VERSION} 节拍、语速、几何锁、反套话与双轨互斥指标均 PASS！")
     return 0
 

@@ -1,0 +1,102 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  regression-and-hygiene:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install system media tools (Ubuntu)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+
+      - name: Install system media tools (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          if ! command -v ffmpeg >/dev/null 2>&1; then
+            brew install ffmpeg
+          fi
+
+      - name: Install Python test dependencies
+        run: python3 -m pip install --upgrade pip numpy
+
+      - name: Run unit & regression test suite
+        run: python3 -m unittest discover -s tests -v
+
+      - name: Compiler strict self-test
+        run: python3 skills/luxury-parody-tvc/scripts/build_tvc_package.py --self-test --strict
+
+      - name: Document budget, zero-poisoning & zero personal-path hygiene check
+        run: |
+          python3 - <<'PY'
+          import re
+          import sys
+          from pathlib import Path
+
+          root = Path(".")
+          skill_md = root / "skills/luxury-parody-tvc/SKILL.md"
+          schema_md = root / "skills/luxury-parody-tvc/references/spec-schema-compact.md"
+          ref_dir = root / "skills/luxury-parody-tvc/references"
+
+          errors = []
+
+          skill_text = skill_md.read_text(encoding="utf-8")
+          skill_lines = len(skill_text.splitlines())
+          skill_bytes = len(skill_text.encode("utf-8"))
+          if skill_lines > 85:
+              errors.append(f"SKILL.md line budget exceeded: {skill_lines} > 85")
+          if skill_bytes >= 7800:
+              errors.append(f"SKILL.md byte budget exceeded: {skill_bytes} >= 7800")
+
+          schema_lines = len(schema_md.read_text(encoding="utf-8").splitlines())
+          if schema_lines > 95:
+              errors.append(f"spec-schema-compact.md line budget exceeded: {schema_lines} > 95")
+
+          banned_poison = re.compile(
+              r"(?<![a-z_])(Herm[eè]s|CHANEL|Balenciaga|Loro\s+Piana|Cartier|Cassina|"
+              r"Patek\s+Philippe|A\.\s*Lange|Santa\s+Maria\s+Novella|Aesop|"
+              r"Sotheby's|Vogue\s+Italia|razor-thin)(?![a-z_])",
+              re.IGNORECASE,
+          )
+          for md in sorted(ref_dir.glob("*.md")):
+              txt = md.read_text(encoding="utf-8")
+              hits = sorted({m.group(0) for m in banned_poison.finditer(txt)})
+              if hits:
+                  errors.append(f"L3 poisoning token(s) in {md}: {hits}")
+
+          personal_re = re.compile(r"/Users/[A-Za-z0-9._-]+/")
+          for p in sorted(root.rglob("*")):
+              if not p.is_file() or ".git" in p.parts or "__pycache__" in p.parts:
+                  continue
+              if p.suffix not in {".md", ".py", ".swift", ".json", ".yml", ".yaml"}:
+                  continue
+              txt = p.read_text(encoding="utf-8", errors="ignore")
+              if personal_re.search(txt):
+                  errors.append(f"Hardcoded personal path in {p}")
+
+          if errors:
+              for e in errors:
+                  print(f"[FAIL] {e}", file=sys.stderr)
+              sys.exit(1)
+          print(
+              f"[PASS] SKILL.md={skill_lines}L/{skill_bytes}B, "
+              f"spec-schema-compact.md={schema_lines}L, 0 L3 poison, 0 personal paths."
+          )
+          PY

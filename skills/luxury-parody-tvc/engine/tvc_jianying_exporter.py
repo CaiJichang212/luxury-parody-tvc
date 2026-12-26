@@ -53,6 +53,20 @@ from engine import (  # noqa: E402
     resolve_transition_style as _ssot_resolve_transition_style,
 )
 
+try:
+    from engine import canonical_output_stem  # noqa: E402
+except ImportError:
+    def canonical_output_stem(project_dir: str | Path, outer_title: str) -> Tuple[str, str]:
+        p = Path(project_dir).resolve()
+        date_prefix = datetime.date.today().strftime("%Y-%m-%d")
+        for part in reversed(p.parts):
+            if re.fullmatch(r"\d{4}-\d{2}-\d{2}", part):
+                date_prefix = part
+                break
+        cleaned = re.sub(r'[？?！!《》"\'\\/:*?<>|\r\n]+', "", str(outer_title or "").strip()).strip()
+        cleaned = re.sub(r"\s+", " ", cleaned)
+        return date_prefix, (cleaned or "luxury_tvc")
+
 MICROSECONDS_PER_SEC = 1_000_000
 ARCHETYPE_LABELS: Dict[str, str] = {k: str(v["label"]) for k, v in ARCHETYPE_PROFILES.items()}
 TRANS_PNG_CACHE_DIR = Path("/tmp/luxury_tvc_trans_cache")
@@ -75,8 +89,8 @@ def sec_to_ms(seconds: float) -> int:
 
 
 def sanitize_filename(name: str) -> str:
-    cleaned = re.sub(r'[?？/\\:*?"<>|\r\n]+', "", (name or "").strip())
-    return re.sub(r"\s+", "_", cleaned) or "luxury_tvc"
+    _, clean = canonical_output_stem(Path("."), str(name or ""))
+    return clean or "luxury_tvc"
 
 
 def safe_copy_file(src: Path, dst: Path) -> bool:
@@ -572,10 +586,8 @@ def build_calibrated_storyboard_md(
 def infer_date_prefix(project_dir: Path, explicit_date: Optional[str]) -> str:
     if explicit_date:
         return explicit_date.strip()
-    parent_name = project_dir.parent.name
-    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", parent_name):
-        return parent_name
-    return datetime.date.today().isoformat()
+    date_prefix, _ = canonical_output_stem(project_dir, "tvc")
+    return date_prefix
 
 
 def build_bilibili_copy_md(timeline: Dict[str, Any], spec: Dict[str, Any]) -> str:
@@ -1051,6 +1063,8 @@ def export_jianying_draft(
                     ))
 
         elif ev_type == "shutter":
+            if dur_us <= 0:
+                continue
             shutter_count += 1
             sh_id = str(ev.get("shutter_id") or f"T{shutter_count}")
             sh_preset = str(ev.get("preset") or t_style["preset"])
@@ -1242,6 +1256,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--date", default=None, help="Override YYYY-MM-DD prefix for Bilibili release copy")
     parser.add_argument("--draft-only", action="store_true", help="Skip updating SRT, storyboard, and Bilibili copy")
     parser.add_argument("--overwrite-copy", action="store_true", default=False, help="Overwrite existing non-empty *-B站发布文案.md (default: preserve curated copy)")
+    parser.add_argument("--overwrite-srt-b", action="store_true", default=False, help="Overwrite existing 04_luxury_slogan_cards.srt even if non-empty")
+    parser.add_argument("--strict", action="store_true", default=False, help="Exit with code 2 when any storyboard QA check fails")
     parser.add_argument("--with-remotion", action="store_true", default=False, help="Opt-in optional Remotion metadata manifest (default: False; ZERO remotion-studio/ created)")
     args = parser.parse_args(argv)
 
@@ -1259,27 +1275,45 @@ def main(argv: Optional[List[str]] = None) -> int:
     srt_check = validate_srt_mutual_exclusion(a_cues, b_cues)
 
     titles = timeline.get("titles") or spec.get("titles") or {}
-    clean_title = sanitize_filename(str(titles.get("outer_title") or timeline.get("project_slug") or "luxury_tvc"))
+    raw_outer_title = str(titles.get("outer_title") or timeline.get("project_slug") or "luxury_tvc")
+    inferred_date, clean_title = canonical_output_stem(project_dir, raw_outer_title)
+    date_str = args.date.strip() if args.date else inferred_date
     draft_name = args.draft_name or f"剪映草稿_{clean_title}"
 
+    failed_qa: List[str] = []
     if not args.draft_only:
         (project_dir / "03_director_narration.srt").write_text(render_srt(a_cues), encoding="utf-8")
-        # Preserve existing non-empty 04_luxury_slogan_cards.srt (read-only consume unless absent/empty)
+        # Preserve existing non-empty 04_luxury_slogan_cards.srt unless absent/empty or --overwrite-srt-b
         srt_b_path = project_dir / "04_luxury_slogan_cards.srt"
-        if not srt_b_path.is_file() or srt_b_path.stat().st_size == 0:
+        if args.overwrite_srt_b or (not srt_b_path.is_file()) or srt_b_path.stat().st_size == 0:
             srt_b_path.write_text(render_srt(b_cues), encoding="utf-8")
         sb_md, qa_flags = build_calibrated_storyboard_md(timeline, spec, srt_check, min_dur, max_dur)
         (project_dir / "01_director_storyboard.md").write_text(sb_md, encoding="utf-8")
 
-        date_str = infer_date_prefix(project_dir, args.date)
         bili_path = project_dir / f"{date_str}-{clean_title}-B站发布文案.md"
-        if args.overwrite_copy or (not bili_path.is_file()) or bili_path.stat().st_size == 0:
+        existing_copies = [
+            p for p in sorted(project_dir.glob("*-B站发布文案.md"))
+            if p.is_file() and p.stat().st_size > 0
+        ]
+        if args.overwrite_copy:
             bili_path.write_text(build_bilibili_copy_md(timeline, spec), encoding="utf-8")
             copy_note = f"Bilibili copy -> {bili_path.name}"
-        else:
+        elif bili_path.is_file() and bili_path.stat().st_size > 0:
             copy_note = f"Preserved existing Bilibili copy -> {bili_path.name}"
-        passed_n = sum(1 for v in qa_flags.values() if v)
+        elif existing_copies:
+            copy_note = f"Preserved existing Bilibili copy -> {existing_copies[0].name} (avoided duplicate boilerplate)"
+        else:
+            bili_path.write_text(build_bilibili_copy_md(timeline, spec), encoding="utf-8")
+            copy_note = f"Bilibili copy -> {bili_path.name}"
+
+        failed_qa = [k for k, v in qa_flags.items() if not v]
+        passed_n = len(qa_flags) - len(failed_qa)
         print(f"[OK] Dual SRT (0ms overlap), Storyboard ({passed_n}/{len(qa_flags)} QA PASS), & {copy_note}")
+        if failed_qa:
+            print(
+                f"WARN [STORYBOARD_QA]: {len(failed_qa)}/{len(qa_flags)} QA check(s) failed: {', '.join(failed_qa)}",
+                file=sys.stderr,
+            )
 
     draft_dir, summary = export_jianying_draft(project_dir, timeline, spec, draft_name, a_cues, b_cues, srt_check)
 
@@ -1294,6 +1328,12 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     print(f"[OK] JianYing Pro 7-track draft verified: {draft_dir}")
     print(json.dumps(summary, ensure_ascii=False, indent=2))
+    if failed_qa and args.strict:
+        print(
+            f"ERROR [STORYBOARD_QA_STRICT]: Failing under --strict due to failed QA check(s): {', '.join(failed_qa)}",
+            file=sys.stderr,
+        )
+        return 2
     return 0
 
 

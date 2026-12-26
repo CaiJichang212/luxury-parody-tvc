@@ -415,6 +415,35 @@ def resolve_milestones(timeline: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def measure_gated_speech_rms(sig: np.ndarray, gate_rel_db: float = -24.0, abs_floor_db: float = -45.0) -> float:
+    """Measure active-speech gated RMS over 20ms frames so silence/pauses never skew per-cue loudness."""
+    if len(sig) == 0:
+        return 1e-6
+    mono_pow = np.mean(sig ** 2, axis=1) if sig.ndim == 2 else (sig ** 2)
+    frame_n = max(1, int(0.020 * SR))
+    n_frames = len(mono_pow) // frame_n
+    if n_frames <= 0:
+        return math.sqrt(float(np.mean(mono_pow)) + 1e-12)
+    frame_pow = np.mean(mono_pow[: n_frames * frame_n].reshape(n_frames, frame_n), axis=1)
+    peak_pow = float(np.max(frame_pow))
+    if peak_pow <= 1e-12:
+        return 1e-6
+    thresh = max(db_to_lin(abs_floor_db) ** 2, peak_pow * (db_to_lin(gate_rel_db) ** 2))
+    active = frame_pow[frame_pow >= thresh]
+    if len(active) == 0:
+        return math.sqrt(float(np.mean(frame_pow)) + 1e-12)
+    return math.sqrt(float(np.mean(active)) + 1e-12)
+
+
+def resolve_zero_windows(milestones: dict[str, Any]) -> list[tuple[float, float]]:
+    """Derive dead-air vacuum silence windows from timeline milestones."""
+    p_info = milestones.get("punchline_info")
+    if p_info is None:
+        return []
+    v0, v1 = float(p_info["vac_start"]), float(p_info["vac_end"])
+    return [(v0, v1)] if v1 > v0 else []
+
+
 def build_vo_stem(
     timeline: dict[str, Any],
     total_samples: int,
@@ -424,7 +453,7 @@ def build_vo_stem(
     milestones: dict[str, Any],
     hall_ir: np.ndarray,
 ) -> tuple[Path, np.ndarray, np.ndarray, np.ndarray]:
-    """Assemble dual-persona VO stem (vo_full_48k.wav) and return (path, vo_buf, vo_a_buf, vo_b_buf). Zero silent fallback."""
+    """Assemble dual-persona VO stem (vo_full_48k.wav) using speech-gated RMS leveling. Zero silent fallback."""
     vo_a_buf = np.zeros((total_samples, 2), dtype=np.float64)
     vo_b_buf = np.zeros((total_samples, 2), dtype=np.float64)
     p_info = milestones.get("punchline_info")
@@ -441,7 +470,7 @@ def build_vo_stem(
                 raise FileNotFoundError(f"Track A VO WAV missing for {sid} (D6 zero silent fallback): {src_a}")
             clip_a = eq_track_a_clarity(read_wav_48k_stereo(src_a, tmp_dir))
             clip_a = apply_edge_taper(clip_a, fade_in_ms=5.0, fade_out_ms=10.0)
-            rms_a = math.sqrt(float(np.mean(clip_a ** 2)) + 1e-12)
+            rms_a = measure_gated_speech_rms(clip_a)
             gain_a = float(np.clip(db_to_lin(-17.2) / rms_a, 0.55, 3.4))
             pk = float(np.max(np.abs(clip_a))) * gain_a
             if pk > 0.86:
@@ -455,6 +484,10 @@ def build_vo_stem(
                 raise FileNotFoundError(f"Track B VO WAV missing for {sid} (D6 zero silent fallback): {src_b}")
             raw_b = eq_track_b_warmth(read_wav_48k_stereo(src_b, tmp_dir))
             is_end = bool(ev.get("is_endcard"))
+            # Measure gated dry speech RMS BEFORE hall reverb so reverb tails / punchline dry cuts never skew loudness
+            rms_b = measure_gated_speech_rms(raw_b)
+            gain_b = float(np.clip(db_to_lin(-16.2 if not is_end else -16.5) / rms_b, 0.55, 3.6))
+
             pad_n = int((2.30 if is_end else 2.00) * SR)
             clip_b_dry = np.vstack([raw_b, np.zeros((pad_n, 2), dtype=np.float64)])
             clip_b_wet = convolve_stereo_reverb(clip_b_dry, hall_ir, wet=0.34, dry=0.0)
@@ -471,9 +504,6 @@ def build_vo_stem(
                     clip_b_wet[:] = 0.0
 
             clip_b = apply_edge_taper(clip_b_dry + clip_b_wet, fade_in_ms=7.0, fade_out_ms=280.0)
-            core_n = max(int(SR * 0.35), len(raw_b))
-            rms_b = math.sqrt(float(np.mean(clip_b[:core_n] ** 2)) + 1e-12)
-            gain_b = float(np.clip(db_to_lin(-16.2 if not is_end else -16.5) / rms_b, 0.55, 3.6))
             pk = float(np.max(np.abs(clip_b))) * gain_b
             if pk > 0.88:
                 gain_b *= 0.88 / pk
@@ -982,32 +1012,64 @@ def measure_ebur128(audio_path: Path) -> dict[str, float]:
     }
 
 
-def verify_audio_file(path: Path) -> dict[str, Any]:
+def verify_audio_file(
+    path: Path,
+    *,
+    assert_broadcast: bool = False,
+    target_lufs: float = -14.0,
+    lufs_tol: float = 1.5,
+    max_tp: float = -1.0,
+) -> dict[str, Any]:
     eb = measure_ebur128(path)
+    lufs_ok = abs(eb["lufs"] - target_lufs) <= lufs_tol
+    tp_ok = eb["tp"] <= max_tp
+    qc_pass = bool(lufs_ok and tp_ok)
+
     if path.suffix.lower() == ".wav":
         with wave.open(str(path), "rb") as wf:
             sr = wf.getframerate()
             ch = wf.getnchannels()
             dur = wf.getnframes() / float(max(1, sr))
-        return {"name": path.name, "codec": "pcm_s16le", "sr": sr, "ch": ch, "dur": dur, **eb}
-
-    probe = json.loads(
-        subprocess.check_output(
-            [FFPROBE, "-v", "error", "-show_entries", "format=duration:stream=sample_rate,channels,codec_name,duration",
-             "-of", "json", str(path)],
-            stdin=subprocess.DEVNULL,
-            text=True,
+        info = {
+            "name": path.name,
+            "codec": "pcm_s16le",
+            "sr": sr,
+            "ch": ch,
+            "dur": dur,
+            **eb,
+            "lufs_ok": lufs_ok,
+            "tp_ok": tp_ok,
+            "qc_pass": qc_pass,
+        }
+    else:
+        probe = json.loads(
+            subprocess.check_output(
+                [FFPROBE, "-v", "error", "-show_entries", "format=duration:stream=sample_rate,channels,codec_name,duration",
+                 "-of", "json", str(path)],
+                stdin=subprocess.DEVNULL,
+                text=True,
+            )
         )
-    )
-    st = probe["streams"][0]
-    return {
-        "name": path.name,
-        "codec": st["codec_name"],
-        "sr": int(st["sample_rate"]),
-        "ch": int(st["channels"]),
-        "dur": float(st.get("duration") or probe["format"]["duration"]),
-        **eb,
-    }
+        st = probe["streams"][0]
+        info = {
+            "name": path.name,
+            "codec": st["codec_name"],
+            "sr": int(st["sample_rate"]),
+            "ch": int(st["channels"]),
+            "dur": float(st.get("duration") or probe["format"]["duration"]),
+            **eb,
+            "lufs_ok": lufs_ok,
+            "tp_ok": tp_ok,
+            "qc_pass": qc_pass,
+        }
+
+    if assert_broadcast and not qc_pass:
+        raise ValueError(
+            f"Broadcast audio QC FAILED for {info['name']}: "
+            f"I={info['lufs']:.2f} LUFS (expected {target_lufs:.1f} ± {lufs_tol:.1f} LUFS), "
+            f"TP={info['tp']:.2f} dBTP (expected <= {max_tp:.1f} dBTP)"
+        )
+    return info
 
 
 def build_broadcast_master(
@@ -1022,6 +1084,7 @@ def build_broadcast_master(
     vo_b_buf: np.ndarray | None,
     vo_full_buf: np.ndarray | None = None,
     bgm_full_buf: np.ndarray | None = None,
+    zero_windows: list[tuple[float, float]] | None = None,
     duck_a_db: float = -7.5,
     swell_b_db: float = 2.5,
     bgm_mix_gain: float = 0.72,
@@ -1043,11 +1106,11 @@ def build_broadcast_master(
     premix_wav = tmp_dir / "premix_48k_f32.wav"
     write_wav_f32_fast(premix_wav, premix_f32)
 
-    # D5 Fast R128 Mastering: 1x ebur128 (0.57s) + NumPy float32 linear gain (0.02s, alimiter fallback if TP > -1.55dBTP)
+    # D5 Fast R128 Mastering: 1x ebur128 (0.57s) + NumPy float32 linear gain (0.02s, alimiter fallback if TP > -1.80dBTP)
     stats = measure_ebur128(premix_wav)
     i_in, tp_in = stats["lufs"], stats["tp"]
     gain_db = (-14.0) - i_in if math.isfinite(i_in) and i_in > -60.0 else 0.0
-    gain_db = float(np.clip(gain_db, -18.0, 18.0))
+    gain_db = float(np.clip(gain_db, -24.0, 24.0))
     projected_tp = tp_in + gain_db
 
     master_wav = audio_out_dir / "master_14lufs.wav"
@@ -1055,7 +1118,7 @@ def build_broadcast_master(
 
     if projected_tp <= -1.80:
         m_arr = premix_f32 * np.float32(db_to_lin(gain_db))
-        write_wav_s16(master_wav, m_arr)
+        write_wav_s16(master_wav, m_arr, zero_windows=zero_windows)
     else:
         # True peak would exceed -1.80 dBTP: apply linear gain in RAM + single-pass ffmpeg alimiter
         # (-1.80 dBTP ceiling leaves ~0.55 dB headroom for 256kbps aac_at inter-sample peaks -> <= -1.2 dBTP)
@@ -1072,6 +1135,9 @@ def build_broadcast_master(
             stdin=subprocess.DEVNULL,
             check=True,
         )
+        if zero_windows:
+            limited_arr = read_wav_48k_stereo(master_wav, tmp_dir)
+            write_wav_s16(master_wav, limited_arr, zero_windows=zero_windows)
 
     # Encode 256kbps AAC using Apple native `aac_at` (~1.07s vs software aac ~2.89s; auto-fallback to `aac`)
     enc_res = subprocess.run(
@@ -1119,7 +1185,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--timeline", default="timeline_25fps.json", help="Path to timeline_25fps.json (relative or abs)")
     parser.add_argument("--spec", default=None, help="Optional path to *spec*.json")
     parser.add_argument("--theme", default=None, help="Optional path to audio_theme.json override")
-    parser.add_argument("--master-only", action="store_true", help="Re-run sidechain + 2-pass R128 mastering only")
+    parser.add_argument("--master-only", action="store_true", help="Re-run sidechain + R128 mastering only (reuses existing VO & BGM stems)")
+    parser.add_argument("--vo-only", action="store_true", help="Fast VO-only remix: rebuild VO stem and re-master against cached bgm_foley_48k.wav")
     args = parser.parse_args(argv)
 
     project_dir = Path(args.project_dir).resolve()
@@ -1167,11 +1234,18 @@ def main(argv: list[str] | None = None) -> int:
         bgm_full_buf: np.ndarray | None = None
         vo_a_buf: np.ndarray | None = None
         vo_b_buf: np.ndarray | None = None
+        zero_windows: list[tuple[float, float]] = resolve_zero_windows(milestones)
 
-        if not (args.master_only and vo_wav.is_file() and bgm_wav.is_file()):
+        if args.master_only and vo_wav.is_file() and bgm_wav.is_file():
+            print("[audio_master] --master-only: reusing existing vo_full_48k.wav & bgm_foley_48k.wav")
+        elif args.vo_only and bgm_wav.is_file():
+            print("[audio_master] --vo-only: rebuilding VO stem & reusing cached bgm_foley_48k.wav")
             hall_ir = build_hall_ir(rt60_sec=float(profile["reverb_rt60"]), predelay_ms=20.0, brightness=float(profile["pad_bright"]))
             vo_wav, vo_full_buf, vo_a_buf, vo_b_buf = build_vo_stem(timeline, total_samples, project_dir, audio_out_dir, tmp_dir, milestones, hall_ir)
-            bgm_wav, bgm_full_buf, _ = build_bgm_and_foley(timeline, total_samples, audio_out_dir, milestones, profile, hall_ir, transition_preset)
+        else:
+            hall_ir = build_hall_ir(rt60_sec=float(profile["reverb_rt60"]), predelay_ms=20.0, brightness=float(profile["pad_bright"]))
+            vo_wav, vo_full_buf, vo_a_buf, vo_b_buf = build_vo_stem(timeline, total_samples, project_dir, audio_out_dir, tmp_dir, milestones, hall_ir)
+            bgm_wav, bgm_full_buf, zero_windows = build_bgm_and_foley(timeline, total_samples, audio_out_dir, milestones, profile, hall_ir, transition_preset)
 
         master_wav, master_m4a = build_broadcast_master(
             vo_wav=vo_wav,
@@ -1185,13 +1259,22 @@ def main(argv: list[str] | None = None) -> int:
             vo_b_buf=vo_b_buf,
             vo_full_buf=vo_full_buf,
             bgm_full_buf=bgm_full_buf,
+            zero_windows=zero_windows,
             duck_a_db=float(theme_cfg.get("duck_a_db", -7.5)),
             swell_b_db=float(theme_cfg.get("swell_b_db", 2.5)),
             bgm_mix_gain=float(theme_cfg.get("bgm_mix_gain", 0.72)),
         )
 
-        # Single fast ebur128 QC verification on final AAC deliverable (~0.61s)
+        # Single fast ebur128 QC verification on final AAC deliverable with strict broadcast redline assertion
         info = verify_audio_file(master_m4a)
+        if not info["qc_pass"]:
+            print(
+                f"ERROR [AUDIO_QC_FAIL]: {info['name']} out of broadcast spec | "
+                f"I={info['lufs']:.2f} LUFS (expected -14.0 ± 1.5) | "
+                f"TP={info['tp']:.2f} dBTP (expected <= -1.0)",
+                file=sys.stderr,
+            )
+            return 2
         print(
             f"✅ Broadcast QC ({info['name']}): dur={info['dur']:.3f}s | {info['sr']}Hz {info['ch']}ch ({info['codec']}) | "
             f"I={info['lufs']:.2f} LUFS | TP={info['tp']:.2f} dBTP | LRA={info['lra']:.2f} LU"

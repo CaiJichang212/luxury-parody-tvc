@@ -339,6 +339,21 @@ func splitLuxuryCardLines(_ raw: String) -> [String] {
     return out
 }
 
+func failExit(_ code: String, _ message: String) -> Never {
+    fputs("ERROR [\(code)]: \(message)\n", stderr)
+    exit(2)
+}
+
+func deriveCoverHighlight(outerTitle: String?) -> String {
+    guard let title = outerTitle, !title.isEmpty,
+          let regex = try? NSRegularExpression(pattern: "([\\u4E00-\\u9FFF]不起)"),
+          let m = regex.firstMatch(in: title, range: NSRange(title.startIndex..., in: title)),
+          let r = Range(m.range(at: 1), in: title) else {
+        return "吃不起"
+    }
+    return String(title[r])
+}
+
 func buildTrackedLine(
     text: String,
     fontCJK: CTFont,
@@ -365,6 +380,70 @@ func buildTrackedLine(
     var leading: CGFloat = 0
     let width = CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, &leading))
     return (line, width, ascent, descent)
+}
+
+func buildFittedTrackedLine(
+    text: String,
+    fontCJK: CTFont,
+    fontLatin: CTFont? = nil,
+    color: CGColor,
+    kern: CGFloat,
+    maxWidth: CGFloat,
+    minScale: CGFloat = 0.36
+) -> (CTLine, CGFloat, CGFloat, CGFloat, CGFloat) {
+    let baseCJKSize = CTFontGetSize(fontCJK)
+    let altFont = fontLatin ?? fontCJK
+    let baseLatSize = CTFontGetSize(altFont)
+    var res = buildTrackedLine(text: text, fontCJK: fontCJK, fontLatin: fontLatin, color: color, kern: kern)
+    if res.1 <= maxWidth || maxWidth <= 1.0 {
+        return (res.0, res.1, res.2, res.3, 1.0)
+    }
+    var scale = clamp((maxWidth / max(res.1, 1.0)) * 0.98, minScale, 0.98)
+    while true {
+        let scaledCJK = CTFontCreateCopyWithAttributes(fontCJK, max(8.0, baseCJKSize * scale), nil, nil)
+        let scaledLat = (fontLatin != nil) ? CTFontCreateCopyWithAttributes(altFont, max(8.0, baseLatSize * scale), nil, nil) : nil
+        res = buildTrackedLine(text: text, fontCJK: scaledCJK, fontLatin: scaledLat, color: color, kern: kern * scale)
+        if res.1 <= maxWidth || scale <= minScale + 0.001 {
+            return (res.0, res.1, res.2, res.3, scale)
+        }
+        scale = max(minScale, scale - 0.04)
+    }
+}
+
+/// Fast strided luminance sampler over the center ROI (x: 15%-85%, y: 38%-62%) of the live BGRA frame (<0.05ms).
+func sampleCenterROILuma(ctx: CGContext) -> CGFloat {
+    guard let rawPtr = ctx.data else { return 0.32 }
+    let w = ctx.width
+    let h = ctx.height
+    let bpr = ctx.bytesPerRow
+    guard w > 0, h > 0, bpr >= w * 4 else { return 0.32 }
+
+    let ptr = rawPtr.assumingMemoryBound(to: UInt8.self)
+    let x0 = Int(Double(w) * 0.15)
+    let x1 = Int(Double(w) * 0.85)
+    let y0 = Int(Double(h) * 0.38)
+    let y1 = Int(Double(h) * 0.62)
+    let step = 8
+
+    var sumLuma: Double = 0.0
+    var count: Int = 0
+    var y = y0
+    while y < y1 {
+        let rowOffset = y * bpr
+        var x = x0
+        while x < x1 {
+            let idx = rowOffset + x * 4
+            let b = Double(ptr[idx])
+            let g = Double(ptr[idx + 1])
+            let r = Double(ptr[idx + 2])
+            sumLuma += (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0
+            count += 1
+            x += step
+        }
+        y += step
+    }
+    guard count > 0 else { return 0.32 }
+    return CGFloat(sumLuma / Double(count))
 }
 
 func splitColdOpenTitle(_ rawTitle: String) -> (String, String) {
@@ -438,12 +517,12 @@ func saveJPEG(_ image: CGImage, to path: String, quality: CGFloat = 0.95) {
     ensureParentDir(path)
     let url = URL(fileURLWithPath: path) as CFURL
     guard let dest = CGImageDestinationCreateWithURL(url, UTType.jpeg.identifier as CFString, 1, nil) else {
-        fatalError("Failed to create JPEG destination: \(path)")
+        failExit("JPEG_DEST", "Failed to create JPEG destination: \(path)")
     }
     let opts = [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary
     CGImageDestinationAddImage(dest, image, opts)
     if !CGImageDestinationFinalize(dest) {
-        fatalError("Failed to write JPEG: \(path)")
+        failExit("JPEG_WRITE", "Failed to write JPEG: \(path)")
     }
 }
 
@@ -705,7 +784,7 @@ final class TVCRenderEngine {
 
     func getImage(_ relPath: String) -> CGImage {
         if let img = getImageOptional(relPath) { return img }
-        fatalError("Unable to load required image: \(resolvePath(relPath, projectDir: projectDir))")
+        failExit("MISSING_IMAGE", "Unable to load required image: \(resolvePath(relPath, projectDir: projectDir))")
     }
 
     func loadClipFrameIfExists(ev: TimelineEvent, localFrame: Int) -> CGImage? {
@@ -1655,17 +1734,30 @@ final class TVCRenderEngine {
                 ctx.restoreGState()
 
                 let warmIvory = CGColor(red: 0.973, green: 0.933, blue: 0.839, alpha: alpha)
-                let kern: CGFloat = 8.5
-                let centerGap: CGFloat = 210.0
+                let baseKern: CGFloat = 8.5
+                var centerGap: CGFloat = 210.0
+                let maxTotalW: CGFloat = W * 0.90
+                let baseSize = CTFontGetSize(fontColdOpen)
 
-                let (lLine, lW, lAsc, lDesc) = buildTrackedLine(text: coldOpenLeft, fontCJK: fontColdOpen, color: warmIvory, kern: kern)
-                let (rLine, rW, _, _) = buildTrackedLine(text: coldOpenRight, fontCJK: fontColdOpen, color: warmIvory, kern: kern)
+                var scale: CGFloat = 1.0
+                var lRes = buildTrackedLine(text: coldOpenLeft, fontCJK: fontColdOpen, color: warmIvory, kern: baseKern)
+                var rRes = buildTrackedLine(text: coldOpenRight, fontCJK: fontColdOpen, color: warmIvory, kern: baseKern)
+                if lRes.1 + centerGap + rRes.1 > maxTotalW {
+                    centerGap = max(96.0, min(centerGap, maxTotalW - (lRes.1 + rRes.1)))
+                }
+                while (lRes.1 + centerGap + rRes.1) > maxTotalW && scale > 0.42 {
+                    scale = max(0.42, scale - 0.05)
+                    let fScaled = CTFontCreateCopyWithAttributes(fontColdOpen, max(18.0, baseSize * scale), nil, nil)
+                    lRes = buildTrackedLine(text: coldOpenLeft, fontCJK: fScaled, color: warmIvory, kern: baseKern * scale)
+                    rRes = buildTrackedLine(text: coldOpenRight, fontCJK: fScaled, color: warmIvory, kern: baseKern * scale)
+                    centerGap = max(84.0, 140.0 * scale)
+                }
 
-                let totalW = lW + centerGap + rW
-                let startX = (W - totalW) * 0.5
-                let baselineY = centerY - (lAsc - lDesc) * 0.5
-                drawCleanShadowedLine(ctx: ctx, line: lLine, x: startX, y: baselineY, alpha: alpha, blur1: 18, blur2: 5)
-                drawCleanShadowedLine(ctx: ctx, line: rLine, x: startX + lW + centerGap, y: baselineY, alpha: alpha, blur1: 18, blur2: 5)
+                let totalW = lRes.1 + centerGap + rRes.1
+                let startX = max(24.0, (W - totalW) * 0.5)
+                let baselineY = centerY - (lRes.2 - lRes.3) * 0.5
+                drawCleanShadowedLine(ctx: ctx, line: lRes.0, x: startX, y: baselineY, alpha: alpha, blur1: 18, blur2: 5)
+                drawCleanShadowedLine(ctx: ctx, line: rRes.0, x: startX + lRes.1 + centerGap, y: baselineY, alpha: alpha, blur1: 18, blur2: 5)
             }
             return
         }
@@ -1711,6 +1803,11 @@ final class TVCRenderEngine {
                 let alpha = min(fadeIn, fadeOut)
 
                 if alpha > 0.002 {
+                    // Adaptive center-ROI luminance scrim (x:15-85%, y:38-62%, <0.05ms) ensures high contrast on bright frames
+                    let roiLuma = sampleCenterROILuma(ctx: ctx)
+                    let scrimAlpha = clamp(0.20 + max(0.0, roiLuma - 0.28) * 0.72, 0.20, 0.62)
+                    drawAdaptiveLuxuryScrim(ctx: ctx, scrimAlpha: scrimAlpha, fadeAlpha: alpha)
+
                     let isLatinCard = (ev.is_foreign_b ?? false) || (ev.is_italian_b ?? false)
                     if let cachedImg = getOrBakeLuxuryCardImage(text: card.text, isLatin: isLatinCard) {
                         ctx.saveGState()
@@ -1763,9 +1860,11 @@ final class TVCRenderEngine {
             sCtx.drawLinearGradient(grad, start: CGPoint(x: 960, y: 0), end: CGPoint(x: 960, y: 168), options: [])
         }
         let white = CGColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)
-        let (line, w, _, desc) = buildTrackedLine(text: clean, fontCJK: fontDirectorSub, color: white, kern: 1.6)
+        let (line, w, _, desc, _) = buildFittedTrackedLine(
+            text: clean, fontCJK: fontDirectorSub, color: white, kern: 1.6, maxWidth: W * 0.90
+        )
         let baselineY: CGFloat = 72.0 + desc
-        drawCleanShadowedLine(ctx: sCtx, line: line, x: (W - w) * 0.5, y: baselineY, alpha: 1.0, blur1: 10, blur2: 3)
+        drawCleanShadowedLine(ctx: sCtx, line: line, x: max(24.0, (W - w) * 0.5), y: baselineY, alpha: 1.0, blur1: 10, blur2: 3)
         if let img = sCtx.makeImage() {
             subtitleStripCache[clean] = img
             return img
@@ -1773,9 +1872,48 @@ final class TVCRenderEngine {
         return nil
     }
 
+    func drawAdaptiveLuxuryScrim(ctx: CGContext, scrimAlpha: CGFloat, fadeAlpha: CGFloat) {
+        let eff = scrimAlpha * fadeAlpha
+        guard eff > 0.001 else { return }
+
+        // 1. Subtle overall atmospheric dimming veil
+        ctx.saveGState()
+        ctx.setFillColor(CGColor(red: 0, green: 0, blue: 0, alpha: eff * 0.28))
+        ctx.fill(CGRect(x: 0, y: 0, width: W, height: H))
+
+        // 2. Feathered vertical center band protecting 1..N centered lines
+        let bandColors: [CGColor] = [
+            CGColor(red: 0, green: 0, blue: 0, alpha: 0.0),
+            CGColor(red: 0, green: 0, blue: 0, alpha: eff * 0.62),
+            CGColor(red: 0, green: 0, blue: 0, alpha: eff * 0.88),
+            CGColor(red: 0, green: 0, blue: 0, alpha: eff * 0.62),
+            CGColor(red: 0, green: 0, blue: 0, alpha: 0.0)
+        ]
+        if let grad = CGGradient(colorsSpace: cs, colors: bandColors as CFArray, locations: [0.0, 0.28, 0.50, 0.72, 1.0]) {
+            ctx.drawLinearGradient(
+                grad,
+                start: CGPoint(x: W * 0.5, y: H * 0.16),
+                end: CGPoint(x: W * 0.5, y: H * 0.84),
+                options: []
+            )
+        }
+        ctx.restoreGState()
+
+        // 3. Soft radial center vignette for smooth natural falloff
+        drawRadialGlow(
+            ctx: ctx, cx: W * 0.5, cy: H * 0.5, innerR: 60, outerR: 820,
+            innerColor: CGColor(red: 0, green: 0, blue: 0, alpha: eff * 0.34),
+            midColor: CGColor(red: 0, green: 0, blue: 0, alpha: eff * 0.12),
+            blend: .normal
+        )
+    }
+
     func getOrBakeLuxuryCardImage(text: String, isLatin: Bool) -> CGImage? {
         let key = "\(isLatin ? "L" : "C")|\(text)"
         if let cached = luxuryCardCache[key] { return cached }
+        let rawSegments = splitLuxuryCardLines(text)
+        guard !rawSegments.isEmpty else { return nil }
+
         let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
         guard let cCtx = CGContext(
             data: nil, width: 1920, height: 1080,
@@ -1783,39 +1921,48 @@ final class TVCRenderEngine {
             space: cs, bitmapInfo: bitmapInfo
         ) else { return nil }
 
-        cCtx.setFillColor(CGColor(red: 0, green: 0, blue: 0, alpha: 0.18))
-        cCtx.fill(CGRect(x: 0, y: 0, width: W, height: H))
-
-        drawRadialGlow(
-            ctx: cCtx, cx: 960, cy: 540, innerR: 60, outerR: 780,
-            innerColor: CGColor(red: 0, green: 0, blue: 0, alpha: 0.16),
-            midColor: CGColor(red: 0, green: 0, blue: 0, alpha: 0.05),
-            blend: .normal
-        )
-
-        let rawSegments = splitLuxuryCardLines(text)
+        // Dynamic 1..N line vertically centered stacking with per-line horizontal maxWidth auto-fit
+        let n = rawSegments.count
+        let maxChars = rawSegments.map { $0.count }.max() ?? 1
+        let baseKern: CGFloat = isLatin ? 9.0 : ((maxChars >= 12) ? 13.0 : ((maxChars >= 9) ? 18.0 : 24.0))
         let brassGold = CGColor(red: 0.722, green: 0.541, blue: 0.267, alpha: 1.0)
-        if rawSegments.count >= 2 {
-            let line1Str = rawSegments[0]
-            let line2Str = rawSegments[1]
-            let maxChars = max(line1Str.count, line2Str.count)
-            let kern: CGFloat = isLatin ? 9.0 : ((maxChars >= 12) ? 13.0 : ((maxChars >= 9) ? 18.0 : 24.0))
 
-            let (ct1, w1, asc1, desc1) = buildTrackedLine(text: line1Str, fontCJK: fontLuxuryCJK, fontLatin: fontLuxuryLatin, color: brassGold, kern: kern)
-            let (ct2, w2, asc2, desc2) = buildTrackedLine(text: line2Str, fontCJK: fontLuxuryCJK, fontLatin: fontLuxuryLatin, color: brassGold, kern: kern)
-
-            let halfGap: CGFloat = 52.0
-            let y1 = (H * 0.5 + halfGap) - (asc1 - desc1) * 0.5
-            let y2 = (H * 0.5 - halfGap) - (asc2 - desc2) * 0.5
-            drawGoldLine(ctx: cCtx, line: ct1, x: (W - w1) * 0.5, y: y1, w: w1, asc: asc1, desc: desc1, alpha: 1.0)
-            drawGoldLine(ctx: cCtx, line: ct2, x: (W - w2) * 0.5, y: y2, w: w2, asc: asc2, desc: desc2, alpha: 1.0)
-        } else if let single = rawSegments.first {
-            let maxChars = single.count
-            let kern: CGFloat = isLatin ? 9.0 : ((maxChars >= 12) ? 13.0 : ((maxChars >= 9) ? 18.0 : 24.0))
-            let (ct, w, asc, desc) = buildTrackedLine(text: single, fontCJK: fontLuxuryCJK, fontLatin: fontLuxuryLatin, color: brassGold, kern: kern)
-            let y = (H * 0.5) - (asc - desc) * 0.5
-            drawGoldLine(ctx: cCtx, line: ct, x: (W - w) * 0.5, y: y, w: w, asc: asc, desc: desc, alpha: 1.0)
+        let stackScale: CGFloat
+        let linePitch: CGFloat
+        if n == 1 {
+            stackScale = 1.0
+            linePitch = 0.0
+        } else if n == 2 {
+            stackScale = 1.0
+            linePitch = 104.0
+        } else if n == 3 {
+            stackScale = 0.92
+            linePitch = 88.0
+        } else {
+            stackScale = max(0.62, 2.75 / CGFloat(n))
+            linePitch = max(56.0, 290.0 / CGFloat(n - 1))
         }
+
+        let cjkFont = (stackScale < 0.999)
+            ? CTFontCreateCopyWithAttributes(fontLuxuryCJK, max(20.0, CTFontGetSize(fontLuxuryCJK) * stackScale), nil, nil)
+            : fontLuxuryCJK
+        let latFont = (stackScale < 0.999)
+            ? CTFontCreateCopyWithAttributes(fontLuxuryLatin, max(18.0, CTFontGetSize(fontLuxuryLatin) * stackScale), nil, nil)
+            : fontLuxuryLatin
+        let effKern = baseKern * stackScale
+        let maxLineW: CGFloat = W * 0.86
+
+        for (i, seg) in rawSegments.enumerated() {
+            let (ct, w, asc, desc, _) = buildFittedTrackedLine(
+                text: seg, fontCJK: cjkFont, fontLatin: latFont, color: brassGold, kern: effKern, maxWidth: maxLineW
+            )
+            let offsetFromCenter = (CGFloat(n - 1) * 0.5 - CGFloat(i)) * linePitch
+            let lineCenterY = H * 0.5 + offsetFromCenter
+            let baselineY = lineCenterY - (asc - desc) * 0.5
+            let drawX = max(24.0, (W - w) * 0.5)
+            drawGoldLine(ctx: cCtx, line: ct, x: drawX, y: baselineY, w: w, asc: asc, desc: desc, alpha: 1.0)
+        }
+
         if let img = cCtx.makeImage() {
             luxuryCardCache[key] = img
             return img
@@ -1868,14 +2015,24 @@ final class TVCRenderEngine {
         eCtx.restoreGState()
 
         let ivory = CGColor(red: 0.976, green: 0.945, blue: 0.878, alpha: 1.0)
+        let maxSloganW: CGFloat = W * 0.88
         if lines.count >= 2 {
-            let (ct1, w1, _, _) = buildTrackedLine(text: lines[0], fontCJK: fontEndcardSloganCJK, fontLatin: fontEndcardSloganLatin, color: ivory, kern: 8.5)
-            let (ct2, w2, _, _) = buildTrackedLine(text: lines[1], fontCJK: fontEndcardSloganCJK, fontLatin: fontEndcardSloganLatin, color: ivory, kern: 8.5)
-            drawCleanShadowedLine(ctx: eCtx, line: ct1, x: (W - w1) * 0.5, y: 136.0, alpha: 1.0, blur1: 14, blur2: 4)
-            drawCleanShadowedLine(ctx: eCtx, line: ct2, x: (W - w2) * 0.5, y: 82.0, alpha: 1.0, blur1: 14, blur2: 4)
+            let pitch: CGFloat = (lines.count == 2) ? 54.0 : max(36.0, 108.0 / CGFloat(lines.count - 1))
+            let topY: CGFloat = (lines.count == 2) ? 136.0 : 154.0
+            for (idx, lineStr) in lines.enumerated() {
+                let (ct, w, _, _, _) = buildFittedTrackedLine(
+                    text: lineStr, fontCJK: fontEndcardSloganCJK, fontLatin: fontEndcardSloganLatin,
+                    color: ivory, kern: 8.5, maxWidth: maxSloganW
+                )
+                let y = max(28.0, topY - CGFloat(idx) * pitch)
+                drawCleanShadowedLine(ctx: eCtx, line: ct, x: max(24.0, (W - w) * 0.5), y: y, alpha: 1.0, blur1: 14, blur2: 4)
+            }
         } else {
-            let (ct, w, _, _) = buildTrackedLine(text: lines[0], fontCJK: fontEndcardSloganCJK, fontLatin: fontEndcardSloganLatin, color: ivory, kern: 8.5)
-            drawCleanShadowedLine(ctx: eCtx, line: ct, x: (W - w) * 0.5, y: 96.0, alpha: 1.0, blur1: 14, blur2: 4)
+            let (ct, w, _, _, _) = buildFittedTrackedLine(
+                text: lines[0], fontCJK: fontEndcardSloganCJK, fontLatin: fontEndcardSloganLatin,
+                color: ivory, kern: 8.5, maxWidth: maxSloganW
+            )
+            drawCleanShadowedLine(ctx: eCtx, line: ct, x: max(24.0, (W - w) * 0.5), y: 96.0, alpha: 1.0, blur1: 14, blur2: 4)
         }
 
         if let baked = eCtx.makeImage() {
@@ -1979,7 +2136,7 @@ final class TVCRenderEngine {
             guard let ctx = CGContext(
                 data: nil, width: 1920, height: 1080, bitsPerComponent: 8, bytesPerRow: 0,
                 space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-            ) else { fatalError("Failed gallery CGContext") }
+            ) else { failExit("CGCONTEXT", "Failed to allocate gallery CGContext") }
             ctx.interpolationQuality = .high
             renderTransitionFrame(
                 ctx: ctx, eventIdx: 0, ev: dummyEv, localFrame: 8,
@@ -1997,7 +2154,7 @@ final class TVCRenderEngine {
         guard let sheet = CGContext(
             data: nil, width: 1920, height: 1080, bitsPerComponent: 8, bytesPerRow: 0,
             space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else { fatalError("Failed contact sheet CGContext") }
+        ) else { failExit("CGCONTEXT", "Failed to allocate contact sheet CGContext") }
         sheet.interpolationQuality = .high
 
         // Dark architectural slate background
@@ -2115,7 +2272,7 @@ final class TVCRenderEngine {
         guard let ctx = CGContext(
             data: nil, width: 1920, height: 1080, bitsPerComponent: 8, bytesPerRow: 0,
             space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else { fatalError("Failed to allocate endcard context") }
+        ) else { failExit("CGCONTEXT", "Failed to allocate endcard context") }
         ctx.interpolationQuality = .high
 
         // 1. Clean architectural charcoal-walnut base (startRadius >= 40 to prevent radial hard-spot)
@@ -2174,9 +2331,11 @@ final class TVCRenderEngine {
 
         let enParts = rawBrandEn.components(separatedBy: "·").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         let mainEn = enParts.first ?? rawBrandEn
-        let subEn = (enParts.count >= 2) ? enParts.dropFirst().joined(separator: " · ") : (spec.archetype_label ?? specDoc?.archetype_label ?? "HAUTE COLLECTION")
+        // Never fall back to archetype_label (which may contain real competitor brands)
+        let subEn = (enParts.count >= 2) ? enParts.dropFirst().joined(separator: " · ") : "HAUTE COLLECTION"
 
         let cx: CGFloat = 620.0
+        let maxEndcardTextW: CGFloat = (cx - 48.0) * 2.0  // 1144pt max width guarantees x >= 48 > 0
         let mainFontSize: CGFloat = (mainEn.count > 12) ? 74.0 : ((mainEn.count > 8) ? 94.0 : 122.0)
         let mainKern: CGFloat = (mainEn.count > 10) ? 10.0 : 22.0
         let monogramFont = makeFont(["Didot", "BodoniSvtyTwoITCTT-Book", "Baskerville", "TimesNewRomanPSMT"], size: mainFontSize)
@@ -2199,7 +2358,7 @@ final class TVCRenderEngine {
 
         drawCenteredMaskedGradientText(
             ctx: ctx, text: mainEn, font: monogramFont, kern: mainKern,
-            centerX: cx, baselineY: 590.0, gradient: ivoryGrad
+            centerX: cx, baselineY: 590.0, gradient: ivoryGrad, maxWidth: maxEndcardTextW
         )
 
         // Fine brushed-brass divider + diamond emblem
@@ -2208,15 +2367,17 @@ final class TVCRenderEngine {
         let subFont = makeFont(["Optima-Regular", "Didot", "Georgia"], size: 22.0)
         drawCenteredMaskedGradientText(
             ctx: ctx, text: subEn.uppercased(), font: subFont, kern: 6.0,
-            centerX: cx, baselineY: 472.0, gradient: brassGrad
+            centerX: cx, baselineY: 472.0, gradient: brassGrad, maxWidth: maxEndcardTextW - 40.0
         )
 
-        // Wide-tracked Chinese brand name
+        // Wide-tracked Chinese brand name (auto-fitted so x >= 48)
         let cnSpaced = rawBrandCn.contains("  ") ? rawBrandCn : rawBrandCn.map { String($0) }.joined(separator: "  ")
         let cnFont = makeFont(["PingFangSC-Light", "STSongti-SC-Regular", "PingFangSC-Regular"], size: 38.0)
         let warmIvory = CGColor(red: 0.980, green: 0.965, blue: 0.933, alpha: 0.96)
-        let (cnLine, cnW, _, _) = buildTrackedLine(text: cnSpaced, fontCJK: cnFont, color: warmIvory, kern: 10.0)
-        drawCleanShadowedLine(ctx: ctx, line: cnLine, x: cx - cnW * 0.5, y: 384.0, alpha: 1.0, blur1: 14, blur2: 4)
+        let (cnLine, cnW, _, _, _) = buildFittedTrackedLine(
+            text: cnSpaced, fontCJK: cnFont, color: warmIvory, kern: 10.0, maxWidth: maxEndcardTextW - 24.0
+        )
+        drawCleanShadowedLine(ctx: ctx, line: cnLine, x: max(48.0, cx - cnW * 0.5), y: 384.0, alpha: 1.0, blur1: 14, blur2: 4)
 
         // Minimal registration ticks
         ctx.saveGState()
@@ -2231,7 +2392,7 @@ final class TVCRenderEngine {
             drawEndcardBottomSlogan(ctx: ctx, rawText: slogan, alpha: 1.0)
         }
 
-        guard let outImg = ctx.makeImage() else { fatalError("Failed to generate endcard image") }
+        guard let outImg = ctx.makeImage() else { failExit("ENDCARD_IMG", "Failed to generate endcard image") }
         saveJPEG(outImg, to: outFrame, quality: 0.96)
         saveJPEG(outImg, to: outConcept, quality: 0.96)
         print("Composed endcard (\(outImg.width)x\(outImg.height)) from \(plateSource)")
@@ -2246,14 +2407,22 @@ final class TVCRenderEngine {
         kern: CGFloat,
         centerX: CGFloat,
         baselineY: CGFloat,
-        gradient: CGGradient?
+        gradient: CGGradient?,
+        maxWidth: CGFloat = 1144.0
     ) {
         let white = CGColor(red: 1, green: 1, blue: 1, alpha: 1)
-        let (line, width, ascent, descent) = buildTrackedLine(text: text, fontCJK: font, fontLatin: font, color: white, kern: kern)
-        let drawX = centerX - width * 0.5
+        let (line, width, ascent, descent, appliedScale) = buildFittedTrackedLine(
+            text: text, fontCJK: font, fontLatin: font, color: white, kern: kern, maxWidth: maxWidth
+        )
+        let drawX = max(24.0, centerX - width * 0.5)
 
+        let shadowFont = (appliedScale < 0.999)
+            ? CTFontCreateCopyWithAttributes(font, max(8.0, CTFontGetSize(font) * appliedScale), nil, nil)
+            : font
         let shadowInk = CGColor(red: 0.02, green: 0.015, blue: 0.010, alpha: 0.88)
-        let (shadowLine, _, _, _) = buildTrackedLine(text: text, fontCJK: font, fontLatin: font, color: shadowInk, kern: kern)
+        let (shadowLine, _, _, _) = buildTrackedLine(
+            text: text, fontCJK: shadowFont, fontLatin: shadowFont, color: shadowInk, kern: kern * appliedScale
+        )
         ctx.saveGState()
         ctx.setShadow(offset: CGSize(width: 0, height: -5), blur: 20, color: CGColor(red: 0, green: 0, blue: 0, alpha: 0.78))
         ctx.textPosition = CGPoint(x: drawX, y: baselineY)
@@ -2355,7 +2524,8 @@ final class TVCRenderEngine {
         let overline = cfg?.overline ?? ((brand?.brand_name_en ?? "ATELIER EDITION") + " · LUXURY PARODY")
         let headline1 = cfg?.headline_1 ?? "把\(itemName)"
         let headline2Prefix = cfg?.headline_2_prefix ?? "拍成"
-        let headline2Highlight = cfg?.headline_2_highlight ?? "吃不起"
+        let resolvedOuterTitle = titles?.outer_title ?? spec.titles?.outer_title ?? specDoc?.titles?.outer_title
+        let headline2Highlight = cfg?.headline_2_highlight ?? deriveCoverHighlight(outerTitle: resolvedOuterTitle)
         let sealText = cfg?.seal_text ?? nickname
         let subTop = cfg?.sub_top ?? (brand?.brand_name_en ?? "HAUTE PARODY STUDIO")
         let subBottom = cfg?.sub_bottom ?? "\(item?.price_cny ?? "平价国民符号")的顶奢大片爆改实录"
@@ -2415,10 +2585,9 @@ final class TVCRenderEngine {
         guard let ctx = CGContext(
             data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
             space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else { fatalError("Failed cover context \(width)x\(height)") }
+        ) else { failExit("CGCONTEXT", "Failed cover context \(width)x\(height)") }
         ctx.interpolationQuality = .high
 
-        var overlayRects: [CGRect] = []
         let safeZone = CGRect(x: W * 0.78, y: 0, width: W * 0.22, height: H * 0.28)
         let maxTextRightX = W * 0.74 // Strict hard margin left of safe zone
 
@@ -2464,109 +2633,174 @@ final class TVCRenderEngine {
         let brass = RGBA.rgb(0xD8B46E)
         let warmSub = RGBA.rgb(0xCFC6B6)
 
-        // Helper to auto-fit a line within maxAvailW so nothing EVER intrudes into the right hero / safe zone
-        func fitTrackedLine(text: String, baseCJK: CGFloat, baseLat: CGFloat, color: CGColor, baseKern: CGFloat, maxW: CGFloat) -> (CTLine, CGFloat, CGFloat, CGFloat) {
+        // Helper to auto-fit a line within maxW so nothing intrudes into right hero / safe zone
+        func fitTrackedLine(
+            text: String,
+            cjkBuilder: (CGFloat) -> CTFont,
+            baseCJK: CGFloat,
+            baseLat: CGFloat,
+            color: CGColor,
+            baseKern: CGFloat,
+            maxW: CGFloat,
+            minScale: CGFloat = 0.28
+        ) -> (CTLine, CGFloat, CGFloat, CGFloat) {
             var scale: CGFloat = 1.0
-            while scale > 0.45 {
-                let res = buildTrackedLine(text: text, fontCJK: songBlack(baseCJK * scale), fontLatin: latFont(baseLat * scale), color: color, kern: baseKern * scale)
+            while scale > minScale {
+                let res = buildTrackedLine(
+                    text: text, fontCJK: cjkBuilder(baseCJK * scale), fontLatin: latFont(baseLat * scale),
+                    color: color, kern: baseKern * scale
+                )
                 if res.1 <= maxW { return res }
-                scale -= 0.05
+                scale = max(minScale, scale - 0.05)
             }
-            return buildTrackedLine(text: text, fontCJK: songBlack(baseCJK * 0.45), fontLatin: latFont(baseLat * 0.45), color: color, kern: baseKern * 0.45)
+            return buildTrackedLine(
+                text: text, fontCJK: cjkBuilder(baseCJK * minScale), fontLatin: latFont(baseLat * minScale),
+                color: color, kern: baseKern * minScale
+            )
         }
 
-        // Overline + brass diamond
-        let overY: CGFloat = is4x3 ? 864.0 : 870.0
-        let dR: CGFloat = is4x3 ? 5.0 : 6.0
+        struct CoverLayoutResult {
+            let overY: CGFloat
+            let dR: CGFloat
+            let ovRes: (CTLine, CGFloat, CGFloat, CGFloat)
+            let ruleW1: CGFloat
+            let h1Y: CGFloat
+            let h1Res: (CTLine, CGFloat, CGFloat, CGFloat)
+            let h2Y: CGFloat
+            let preRes: (CTLine, CGFloat, CGFloat, CGFloat)
+            let hiRes: (CTLine, CGFloat, CGFloat, CGFloat)
+            let hiX: CGFloat
+            let ruleW2: CGFloat
+            let sealR: CGFloat
+            let sealCenter: CGPoint
+            let subX: CGFloat
+            let stY: CGFloat
+            let sbY: CGFloat
+            let stRes: (CTLine, CGFloat, CGFloat, CGFloat)
+            let sbRes: (CTLine, CGFloat, CGFloat, CGFloat)
+            let overlayRects: [CGRect]
+        }
+
+        func computeLayout(scaleFactor: CGFloat, bottomLiftY: CGFloat) -> CoverLayoutResult {
+            var rects: [CGRect] = []
+            let effAvailW = max(180.0, maxAvailW * scaleFactor)
+
+            let overY: CGFloat = (is4x3 ? 864.0 : 870.0) + bottomLiftY * 0.20
+            let dR: CGFloat = (is4x3 ? 5.0 : 6.0) * scaleFactor
+            rects.append(CGRect(x: leftX, y: overY + 10 - dR, width: dR * 2, height: dR * 2))
+
+            let ovRes = fitTrackedLine(
+                text: overline, cjkBuilder: songReg,
+                baseCJK: (is4x3 ? 19 : 23) * scaleFactor, baseLat: (is4x3 ? 19 : 24) * scaleFactor,
+                color: brass, baseKern: (is4x3 ? 3.0 : 4.2) * scaleFactor, maxW: max(120.0, effAvailW - 26.0)
+            )
+            rects.append(CGRect(x: leftX + 26, y: overY - ovRes.3, width: ovRes.1, height: ovRes.2 + ovRes.3))
+
+            let ruleW1 = min((is4x3 ? 560.0 : 720.0) * scaleFactor, effAvailW)
+            rects.append(CGRect(x: leftX, y: overY - 30, width: ruleW1, height: 2.2))
+
+            let h1Y: CGFloat = (is4x3 ? 718.0 : 700.0) + bottomLiftY * 0.35
+            let h1Res = fitTrackedLine(
+                text: headline1, cjkBuilder: songBlack,
+                baseCJK: (is4x3 ? 74 : 90) * scaleFactor, baseLat: (is4x3 ? 64 : 78) * scaleFactor,
+                color: ivory, baseKern: (is4x3 ? 3.5 : 4.8) * scaleFactor, maxW: effAvailW
+            )
+            rects.append(CGRect(x: leftX, y: h1Y - h1Res.3, width: h1Res.1, height: h1Res.2 + h1Res.3))
+
+            let h2Y: CGFloat = (is4x3 ? 578.0 : 540.0) + bottomLiftY * 0.55
+            let baseH2: CGFloat = (is4x3 ? 100.0 : 124.0) * scaleFactor
+            var h2Scale: CGFloat = 1.0
+            var preRes = buildTrackedLine(text: headline2Prefix, fontCJK: songBlack(baseH2), fontLatin: latFont(baseH2 * 0.85), color: ivory, kern: 5.0 * scaleFactor)
+            var hiRes  = buildTrackedLine(text: headline2Highlight, fontCJK: songBlack(baseH2), fontLatin: latFont(baseH2 * 0.85), color: accent.cg(), kern: 6.0 * scaleFactor)
+            let gapH2: CGFloat = 14.0 * scaleFactor
+            while h2Scale > 0.28 && (preRes.1 + gapH2 + hiRes.1) > effAvailW {
+                h2Scale = max(0.28, h2Scale - 0.05)
+                preRes = buildTrackedLine(text: headline2Prefix, fontCJK: songBlack(baseH2 * h2Scale), fontLatin: latFont(baseH2 * 0.85 * h2Scale), color: ivory, kern: 5.0 * scaleFactor * h2Scale)
+                hiRes  = buildTrackedLine(text: headline2Highlight, fontCJK: songBlack(baseH2 * h2Scale), fontLatin: latFont(baseH2 * 0.85 * h2Scale), color: accent.cg(), kern: 6.0 * scaleFactor * h2Scale)
+            }
+            rects.append(CGRect(x: leftX, y: h2Y - preRes.3, width: preRes.1, height: preRes.2 + preRes.3))
+
+            let hiX = leftX + preRes.1 + (headline2Prefix.isEmpty ? 0 : gapH2)
+            rects.append(CGRect(x: hiX, y: h2Y - hiRes.3, width: hiRes.1, height: hiRes.2 + hiRes.3))
+
+            let ruleW2 = min((is4x3 ? 600.0 : 780.0) * scaleFactor, effAvailW)
+            rects.append(CGRect(x: leftX, y: h2Y - 46, width: ruleW2, height: 1.6))
+
+            let sealR: CGFloat = (is4x3 ? 58.0 : 68.0) * scaleFactor
+            let sealCenter = CGPoint(x: leftX + sealR + 6, y: h2Y - 146.0 + bottomLiftY)
+            rects.append(CGRect(x: sealCenter.x - sealR * 1.1, y: sealCenter.y - sealR * 1.1, width: sealR * 2.2, height: sealR * 2.2))
+
+            let subX = sealCenter.x + sealR + (is4x3 ? 28.0 : 38.0) * scaleFactor
+            let subMaxW = max(100.0, (leftX + effAvailW) - subX)
+            let stRes = fitTrackedLine(
+                text: subTop, cjkBuilder: songReg,
+                baseCJK: (is4x3 ? 17.0 : 21.0) * scaleFactor, baseLat: (is4x3 ? 17.0 : 21.0) * scaleFactor,
+                color: brass, baseKern: 2.5 * scaleFactor, maxW: subMaxW
+            )
+            let stY = sealCenter.y + 18 * scaleFactor
+            rects.append(CGRect(x: subX, y: stY - stRes.3, width: stRes.1, height: stRes.2 + stRes.3))
+
+            let sbRes = fitTrackedLine(
+                text: subBottom, cjkBuilder: songReg,
+                baseCJK: (is4x3 ? 21.0 : 25.0) * scaleFactor, baseLat: (is4x3 ? 18.9 : 22.5) * scaleFactor,
+                color: warmSub, baseKern: 2.0 * scaleFactor, maxW: subMaxW
+            )
+            let sbY = sealCenter.y - 28 * scaleFactor
+            rects.append(CGRect(x: subX, y: sbY - sbRes.3, width: sbRes.1, height: sbRes.2 + sbRes.3))
+
+            return CoverLayoutResult(
+                overY: overY, dR: dR, ovRes: ovRes, ruleW1: ruleW1,
+                h1Y: h1Y, h1Res: h1Res, h2Y: h2Y, preRes: preRes, hiRes: hiRes, hiX: hiX,
+                ruleW2: ruleW2, sealR: sealR, sealCenter: sealCenter, subX: subX,
+                stY: stY, sbY: sbY, stRes: stRes, sbRes: sbRes, overlayRects: rects
+            )
+        }
+
+        // Compute layout with automatic shrink + upward shift avoidance if any element touches bottom-right 22%x28% safe zone
+        var layoutScale: CGFloat = 1.0
+        var liftY: CGFloat = 0.0
+        var layout = computeLayout(scaleFactor: layoutScale, bottomLiftY: liftY)
+        var violations = layout.overlayRects.filter { $0.intersects(safeZone) }
+        var attempts = 0
+        while !violations.isEmpty && attempts < 6 {
+            attempts += 1
+            layoutScale *= 0.88
+            liftY += 34.0
+            layout = computeLayout(scaleFactor: layoutScale, bottomLiftY: liftY)
+            violations = layout.overlayRects.filter { $0.intersects(safeZone) }
+        }
+
+        let label = is4x3 ? "4x3" : "16x9"
+        if !violations.isEmpty {
+            failExit(
+                "COVER_SAFE_ZONE",
+                "[\(label)] \(violations.count) overlay rect(s) still intersect bottom-right 22%x28% safe zone after auto-avoidance -> shorten cover_config text"
+            )
+        } else {
+            let note = attempts > 0 ? " (auto-adjusted in \(attempts) step(s))" : ""
+            print("Safe-zone check [\(label)]: \(layout.overlayRects.count) overlay rects vs bottom-right 22%x28% (\(Int(safeZone.width))x\(Int(safeZone.height))) -> CLEAR\(note)")
+        }
+
+        // Draw verified layout
         let dPath = CGMutablePath()
-        dPath.move(to: CGPoint(x: leftX + dR, y: overY + 10 + dR))
-        dPath.addLine(to: CGPoint(x: leftX + dR * 2, y: overY + 10))
-        dPath.addLine(to: CGPoint(x: leftX + dR, y: overY + 10 - dR))
-        dPath.addLine(to: CGPoint(x: leftX, y: overY + 10))
+        dPath.move(to: CGPoint(x: leftX + layout.dR, y: layout.overY + 10 + layout.dR))
+        dPath.addLine(to: CGPoint(x: leftX + layout.dR * 2, y: layout.overY + 10))
+        dPath.addLine(to: CGPoint(x: leftX + layout.dR, y: layout.overY + 10 - layout.dR))
+        dPath.addLine(to: CGPoint(x: leftX, y: layout.overY + 10))
         dPath.closeSubpath()
         ctx.addPath(dPath)
         ctx.setFillColor(brass)
         ctx.fillPath()
-        overlayRects.append(CGRect(x: leftX, y: overY + 10 - dR, width: dR * 2, height: dR * 2))
 
-        let (ovLine, ovW, ovAsc, ovDesc) = buildTrackedLine(
-            text: overline, fontCJK: songReg(is4x3 ? 19 : 23), fontLatin: latFont(is4x3 ? 19 : 24), color: brass, kern: is4x3 ? 3.0 : 4.2
-        )
-        drawCleanShadowedLine(ctx: ctx, line: ovLine, x: leftX + 26, y: overY, alpha: 1.0, blur1: 12, blur2: 3)
-        overlayRects.append(CGRect(x: leftX + 26, y: overY - ovDesc, width: ovW, height: ovAsc + ovDesc))
-
-        // Top brass rule
-        let ruleW1 = min(is4x3 ? 560.0 : 720.0, maxAvailW)
-        drawCoverBrassRule(ctx: ctx, x: leftX, y: overY - 30, width: ruleW1, height: 2.2)
-        overlayRects.append(CGRect(x: leftX, y: overY - 30, width: ruleW1, height: 2.2))
-
-        // Headline 1
-        let h1Y: CGFloat = is4x3 ? 718.0 : 700.0
-        let (h1Line, h1W, h1Asc, h1Desc) = fitTrackedLine(
-            text: headline1, baseCJK: is4x3 ? 74 : 90, baseLat: is4x3 ? 64 : 78, color: ivory, baseKern: is4x3 ? 3.5 : 4.8, maxW: maxAvailW
-        )
-        drawCleanShadowedLine(ctx: ctx, line: h1Line, x: leftX, y: h1Y, alpha: 1.0, blur1: 18, blur2: 5)
-        overlayRects.append(CGRect(x: leftX, y: h1Y - h1Desc, width: h1W, height: h1Asc + h1Desc))
-
-        // Headline 2 (prefix + metallic amber-gold highlight)
-        let h2Y: CGFloat = is4x3 ? 578.0 : 540.0
-        let baseH2: CGFloat = is4x3 ? 100.0 : 124.0
-        var h2Scale: CGFloat = 1.0
-        var preRes = buildTrackedLine(text: headline2Prefix, fontCJK: songBlack(baseH2), fontLatin: latFont(baseH2 * 0.85), color: ivory, kern: 5.0)
-        var hiRes  = buildTrackedLine(text: headline2Highlight, fontCJK: songBlack(baseH2), fontLatin: latFont(baseH2 * 0.85), color: accent.cg(), kern: 6.0)
-        let gapH2: CGFloat = 14.0
-        while h2Scale > 0.48 && (preRes.1 + gapH2 + hiRes.1) > maxAvailW {
-            h2Scale -= 0.05
-            preRes = buildTrackedLine(text: headline2Prefix, fontCJK: songBlack(baseH2 * h2Scale), fontLatin: latFont(baseH2 * 0.85 * h2Scale), color: ivory, kern: 5.0 * h2Scale)
-            hiRes  = buildTrackedLine(text: headline2Highlight, fontCJK: songBlack(baseH2 * h2Scale), fontLatin: latFont(baseH2 * 0.85 * h2Scale), color: accent.cg(), kern: 6.0 * h2Scale)
-        }
-        drawCleanShadowedLine(ctx: ctx, line: preRes.0, x: leftX, y: h2Y, alpha: 1.0, blur1: 18, blur2: 5)
-        overlayRects.append(CGRect(x: leftX, y: h2Y - preRes.3, width: preRes.1, height: preRes.2 + preRes.3))
-
-        let hiX = leftX + preRes.1 + (headline2Prefix.isEmpty ? 0 : gapH2)
-        drawGoldLine(ctx: ctx, line: hiRes.0, x: hiX, y: h2Y, w: hiRes.1, asc: hiRes.2, desc: hiRes.3, alpha: 1.0)
-        overlayRects.append(CGRect(x: hiX, y: h2Y - hiRes.3, width: hiRes.1, height: hiRes.2 + hiRes.3))
-
-        // Mid brass rule
-        let ruleW2 = min(is4x3 ? 600.0 : 780.0, maxAvailW)
-        drawCoverBrassRule(ctx: ctx, x: leftX, y: h2Y - 46, width: ruleW2, height: 1.6)
-        overlayRects.append(CGRect(x: leftX, y: h2Y - 46, width: ruleW2, height: 1.6))
-
-        // Vermilion wax seal + subtitle lines (kept cleanly above bottom margin and left of safe zone)
-        let sealR: CGFloat = is4x3 ? 58.0 : 68.0
-        let sealCenter = CGPoint(x: leftX + sealR + 6, y: h2Y - 146.0)
-        drawWaxSeal(ctx: ctx, center: sealCenter, radius: sealR, text: sealText, seed: is4x3 ? 0x5EA2 : 0x5EA1)
-        overlayRects.append(CGRect(x: sealCenter.x - sealR * 1.1, y: sealCenter.y - sealR * 1.1, width: sealR * 2.2, height: sealR * 2.2))
-
-        let subX = sealCenter.x + sealR + (is4x3 ? 28.0 : 38.0)
-        let subMaxW = max(120.0, maxTextRightX - subX)
-        // L2424 fix: actually scale down subTop font size to fit subMaxW before recording overlayRects!
-        var stSize: CGFloat = is4x3 ? 17.0 : 21.0
-        var stRes = buildTrackedLine(text: subTop, fontCJK: songReg(stSize), fontLatin: latFont(stSize), color: brass, kern: 2.5)
-        while stSize > 11.0 && stRes.1 > subMaxW {
-            stSize -= 1.0
-            stRes = buildTrackedLine(text: subTop, fontCJK: songReg(stSize), fontLatin: latFont(stSize), color: brass, kern: 1.5)
-        }
-        drawCleanShadowedLine(ctx: ctx, line: stRes.0, x: subX, y: sealCenter.y + 18, alpha: 1.0, blur1: 10, blur2: 3)
-        overlayRects.append(CGRect(x: subX, y: sealCenter.y + 18 - stRes.3, width: stRes.1, height: stRes.2 + stRes.3))
-
-        var sbSize: CGFloat = is4x3 ? 21.0 : 25.0
-        var sbRes = buildTrackedLine(text: subBottom, fontCJK: songReg(sbSize), fontLatin: latFont(sbSize * 0.9), color: warmSub, kern: 2.0)
-        while sbSize > 14.0 && sbRes.1 > subMaxW {
-            sbSize -= 1.5
-            sbRes = buildTrackedLine(text: subBottom, fontCJK: songReg(sbSize), fontLatin: latFont(sbSize * 0.9), color: warmSub, kern: 1.4)
-        }
-        drawCleanShadowedLine(ctx: ctx, line: sbRes.0, x: subX, y: sealCenter.y - 28, alpha: 1.0, blur1: 10, blur2: 3)
-        overlayRects.append(CGRect(x: subX, y: sealCenter.y - 28 - sbRes.3, width: sbRes.1, height: sbRes.2 + sbRes.3))
-
-        // Verify strict bottom-right 22% x 28% duration badge safe-zone
-        let violations = overlayRects.filter { $0.intersects(safeZone) }
-        let label = is4x3 ? "4x3" : "16x9"
-        if !violations.isEmpty {
-            fputs("WARN[\(label)]: \(violations.count) overlay rect(s) intersected bottom-right 22%x28% safe zone!\n", stderr)
-        } else {
-            print("Safe-zone check [\(label)]: \(overlayRects.count) overlay rects vs bottom-right 22%x28% (\(Int(safeZone.width))x\(Int(safeZone.height))) -> CLEAR")
-        }
+        drawCleanShadowedLine(ctx: ctx, line: layout.ovRes.0, x: leftX + 26, y: layout.overY, alpha: 1.0, blur1: 12, blur2: 3)
+        drawCoverBrassRule(ctx: ctx, x: leftX, y: layout.overY - 30, width: layout.ruleW1, height: 2.2)
+        drawCleanShadowedLine(ctx: ctx, line: layout.h1Res.0, x: leftX, y: layout.h1Y, alpha: 1.0, blur1: 18, blur2: 5)
+        drawCleanShadowedLine(ctx: ctx, line: layout.preRes.0, x: leftX, y: layout.h2Y, alpha: 1.0, blur1: 18, blur2: 5)
+        drawGoldLine(ctx: ctx, line: layout.hiRes.0, x: layout.hiX, y: layout.h2Y, w: layout.hiRes.1, asc: layout.hiRes.2, desc: layout.hiRes.3, alpha: 1.0)
+        drawCoverBrassRule(ctx: ctx, x: leftX, y: layout.h2Y - 46, width: layout.ruleW2, height: 1.6)
+        drawWaxSeal(ctx: ctx, center: layout.sealCenter, radius: layout.sealR, text: sealText, seed: is4x3 ? 0x5EA2 : 0x5EA1)
+        drawCleanShadowedLine(ctx: ctx, line: layout.stRes.0, x: layout.subX, y: layout.stY, alpha: 1.0, blur1: 10, blur2: 3)
+        drawCleanShadowedLine(ctx: ctx, line: layout.sbRes.0, x: layout.subX, y: layout.sbY, alpha: 1.0, blur1: 10, blur2: 3)
 
         if let outImg = ctx.makeImage() {
             saveJPEG(outImg, to: outPath, quality: 0.96)
@@ -2667,7 +2901,7 @@ func makeBGRAFrameContext(buf: UnsafeMutableRawPointer, cs: CGColorSpace) -> CGC
         bitsPerComponent: 8, bytesPerRow: 1920 * 4,
         space: cs, bitmapInfo: bitmapInfo
     ) else {
-        fatalError("Failed to create 1920x1080 BGRA context")
+        failExit("CGCONTEXT", "Failed to create 1920x1080 BGRA context")
     }
     ctx.interpolationQuality = .high
     return ctx

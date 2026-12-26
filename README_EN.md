@@ -2,7 +2,7 @@
   <img src="assets/logo.svg" alt="Luxury Parody TVC Studio Logo" width="108" />
   <h1>Luxury Parody TVC Studio</h1>
   <p>
-    <strong>End-to-End Antigravity Plugin &amp; Zero-Copy Engine (v2.0) for Wang Zuo-Style Luxury Parody TVCs</strong>
+    <strong>End-to-End Antigravity Plugin &amp; Zero-Copy Engine (v2.1) for Wang Zuo-Style Luxury Parody TVCs</strong>
   </p>
   <p>
     <em>Turn everyday 2–20 RMB budget items into broadcast-grade 1080p25 haute-luxury parody commercials.</em>
@@ -13,7 +13,7 @@
   </p>
 
   <p>
-    <a href="https://github.com/CaiJichang212/luxury-parody-tvc/releases"><img src="https://img.shields.io/badge/Version-v2.0-blue?style=flat-square" alt="Version" /></a>
+    <a href="https://github.com/CaiJichang212/luxury-parody-tvc/releases"><img src="https://img.shields.io/badge/Version-v2.1-blue?style=flat-square" alt="Version" /></a>
     <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-green?style=flat-square" alt="License" /></a>
     <img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python" />
     <img src="https://img.shields.io/badge/Renderer-Swift_CoreGraphics_1080p25-F05138?style=flat-square&logo=swift&logoColor=white" alt="Swift CoreGraphics" />
@@ -37,15 +37,12 @@
 > **In one sentence**: Feed any everyday budget item → compile via unified 5-way SSOT strict linting, dispatch zero-popup 3-slot anchored visuals & dual-batch VO via `GeminiAppPlugin v2.1` `brief_path`, and run the `3.4×` faster Apple M4 local media engine → deliver a **1080p25 master MP4 + 16:9 & 4:3 Bilibili covers + 7-track Jianying draft + `finalize` broadcast QA report**.
 
 <a id="features"></a>
-## ✨ Key Features in v2.0
+## ✨ Key Features in v2.1
 
-- **Anti-Degradation Slimming (`-89.4%` Context Tax)**: `SKILL.md` trimmed to **`≤90 lines / <8 KB`** with bilingual `Use when` / `Do NOT use when` routing boundaries, zero overfitted Appendix B prose, on-demand L3 references, and a concise `worker.md` anti-escalation contract.
-- **Pure `GeminiAppPlugin v2.1` Zero-Popup Synergy**: `tvc_visual_bundler.py` and `tvc_vo_timeline.py` emit v2.1 `dispatch_manifest.json` (`brief_path`, `≤24`-char `title`, `task_type="code"`, `timeout_min`). Coordinator dispatches directly via MCP `dispatch(brief_path)` + `wait_done` with zero stagger sleep (**0 `BypassSandbox` popups**) and deterministic handling for `exit 20 / 16 / 21 / 23` (`exit 16` auto-generates `followup_missing_*.md`).
-- **5-Way SSOT Convergence & Zero Silent Fallback**: All 4 Python modules and the Swift renderer consume `engine/__init__.py` and `timeline_25fps.json` palettes; fixes triple cliché false positives; missing frames, `_end.jpg`, VO WAVs, empty SRTs, or `prop_shots_total==0` all hard-fail non-zero.
-- **Apple M4 `3.4×` Media & Render Acceleration**:
-  - `tvc_vo_timeline.py`: 20-cue dual-batch default, `-55dB + apad=0.12` tail cushion, single-pass `atempo ≤ 1.08x`, 8-thread `wave.open()` incremental cache (`≤2.0s`);
-  - `tvc_audio_master.py`: `1× ebur128 + NumPy float32 gain/alimiter + Apple aac_at + ebur128` QC (`32.3s → ~5.5s`);
-  - `tvc_render_engine.swift`: 50ms non-sandbox `h264_videotoolbox` probe + sandbox default **`6w libx264 -preset veryfast -crf 17 -threads 2`** + 4 pre-baked looping grain/vignette textures & cached subtitle `CGImage`s (`58–74s → ≤30s`).
+- **5-Layer Anti-Degradation Governance (`SKILL.md` 81 lines / `<7.8 KB`)**: Added repository [AGENTS.md](./AGENTS.md) (`MC-01..MC-15` rule–enforcement matrix) and GitHub Actions CI; scrubbed 11+ real luxury brand names & `razor-thin` from L3 references; enforces `wait_done(..., max_result_chars=300)` / `wait_any` and targeted `spec-patch` edits to prevent >300K context blowups.
+- **3-Tier Strict Compiler & Zero-Write Failure Guard**: `build_tvc_package.py --strict` splits `ERROR`/`WARN`/`INFO` with zero disk writes on `exit 3`, adds `--validate-only` and `--print-schema`, covers `cover_hero_prompt_en`, forbids `luxury_card` on `director` shots, enforces `S01≤18` core-word consistency, fixes `POLYPHONE_DICT` (`熨帖 yù tiē`, `省服 shěng`), and warns on consecutive third-tone sandhi.
+- **Anchor Lineage DAG, 3 Contact-Sheet Gates & Stdlib PCM Audit**: Adds `parent_anchor_id`, `prior_frame_ref`, `docs/anchor_hashes.json` stale-child blocking (`STALE_CHILD`), `impact-list` / `repair-brief`, G0 anchor sheet (`contact-sheet --mode anchors`), and `qa-extract-frames` (auto 8-frame `.mp4` `qa_render_G4_sheet.jpg` in `finalize`); `resync-one-cue` writes `redub_kit/new_vo/` and evicts cache; `audit-wavs` runs pure-stdlib PCM silence/clipping/CJK speech-rate checks (+ optional `--asr` CPU `-ng`).
+- **Swift Visual Fixes, Hard LUFS Gate & Crash-Free Jianying Export**: Dynamic cover verb extraction (`[\u4e00-\u9fff]不起`) with `22%×28%` safe-zone guard; endcard brand-leak removal + universal `maxWidth` text scaling; Track B center-ROI luminance-adaptive vignette (`0.20..0.62`) + dynamic `1..N`-line centered stack; all 9 `fatalError()` calls replaced by single-line `exit(2)`; `.source_sig` clip cache invalidation + visual-hash-guarded `mux-only`; gated speech RMS + hard LUFS/TP `exit 2` assertion; 0-frame `seamless_match_cut` Jianying skip.
 
 ---
 
@@ -141,6 +138,7 @@ python3 "$SKILL_DIR/engine/tvc_ops.py" finalize --project-dir "<PROJ>" --spec "<
 
 | Version | Highlights |
 | :--- | :--- |
+| **`v2.1`** | 5-layer anti-degradation governance (`AGENTS.md`, CI, de-poisoned L3, `SKILL≤85L`), 3-tier strict compiler with zero-write failure guard, anchor DAG (`parent_anchor_id`/`anchor_hashes.json`/`STALE_CHILD`/`impact-list`/`repair-brief`), G0/G3/G4 contact sheets & `qa-extract-frames`, `spec-patch`, `resync-one-cue` `new_vo` fix + pure-stdlib PCM/speech-rate VO audit, Swift dynamic cover verb + Track B ROI adaptive vignette `1..N`-line render, hard LUFS/TP assertion, 0-frame Jianying fix, and 33 historical-defect regression tests |
 | **`v2.0`** | 5-way SSOT convergence, `-89.4%` anti-degradation doc slimming, Mode A/B/C + `worker.md`, pure `GeminiAppPlugin v2.1` `brief_path` zero-popup 3-slot synergy, `4h TTL` atomic registry lock, zero silent fallbacks, `3.4×` Apple M4 media acceleration, and full regression test suite |
 | **`v1.0`** | 8 luxury archetypes, 7 sprocket-free optical transitions, strict 25fps compiler, two-wave G0 anchor bundling, DSP `-14 LUFS` mastering, Swift CoreGraphics rendering, and 7-track Jianying exporter |
 
